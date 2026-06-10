@@ -1,0 +1,18 @@
+{
+  "name": "admin-dashboard",
+  "leadAgentId": "807265a4c34d461db5559e64fc857b0f",
+  "workspacePath": "d:/trea_projects/match_project/demo02",
+  "createdAt": "2026-06-03T00:02:45.180Z",
+  "options": {
+    "workspacePath": "d:/trea_projects/match_project/demo02",
+    "isAutoTeam": false
+  },
+  "members": [
+    {
+      "memberId": "team-lead@admin-dashboard",
+      "name": "team-lead",
+      "role": "Team Lead - coordinates the team and interacts with the user"
+    }
+  ],
+  "isAutoTeam": false
+}
