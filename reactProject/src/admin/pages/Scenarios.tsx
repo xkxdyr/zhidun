@@ -4,12 +4,13 @@ import {
   Box, Card, CardContent, Typography, Chip, Stack, IconButton,
   Button, Dialog, DialogTitle, DialogContent, DialogActions,
   TextField, FormControl, InputLabel, Select, MenuItem, Tooltip,
-  LinearProgress, Stepper, Step, StepLabel, Paper, Snackbar, Alert, Grid,
+  LinearProgress, Stepper, Step, StepLabel, Paper, Grid,
   Accordion, AccordionSummary, AccordionDetails, Fab, Divider,
 } from '@mui/material';
 import { Plus, Edit, Eye, Trash2, Play, Star, Clock, Users, Sword, Trophy,
   ChevronDown, ChevronRight, CheckCircle2, XCircle, ArrowUp, ArrowDown } from 'lucide-react';
 import { api } from '../../shared/services/apiService';
+import { useAdminToast, AdminSnackbar, LoadingState, ErrorState } from '../components';
 
 // ==================== Types ====================
 interface ScenarioChoice {
@@ -77,18 +78,16 @@ export default function Scenarios() {
   const [formOpen, setFormOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
   const [fraudTypes, setFraudTypes] = useState<FraudTypeOption[]>([]);
-  const [toast, setToast] = useState<{ open: boolean; message: string; severity: 'success' | 'info' | 'warning' | 'error' }>({ open: false, message: '', severity: 'info' });
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const { toast, showToast, hideToast } = useAdminToast();
 
   // Form state
   const [form, setForm] = useState<Partial<ScenarioRecord>>({});
   const [formSteps, setFormSteps] = useState<ScenarioStep[]>([]);
 
-  const showToast = (message: string, severity: 'success' | 'info' | 'warning' | 'error' = 'info') => {
-    setToast({ open: true, message, severity });
-  };
-
   const loadData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await api.get('/admin/scenarios', { params: { page, page_size: pageSize } });
       const d = res.data ?? {};
@@ -96,6 +95,7 @@ export default function Scenarios() {
       setTotal(d.total ?? 0);
     } catch {
       setData([]);
+      setLoadError('情景模拟数据加载失败，请检查网络连接后重试');
     }
     setLoading(false);
   }, [page, pageSize]);
@@ -232,13 +232,8 @@ export default function Scenarios() {
     }));
   };
 
-  if (loading) {
-    return (
-      <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}>
-        <LinearProgress sx={{ width: 200 }} />
-      </Box>
-    );
-  }
+  if (loading && data.length === 0) return <LoadingState variant="circular" text="正在加载情景模拟…" />;
+  if (loadError) return <ErrorState message={loadError} onRetry={loadData} />;
 
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>
@@ -577,16 +572,7 @@ export default function Scenarios() {
           </DialogActions>
         </Dialog>
 
-        <Snackbar
-          open={toast.open}
-          autoHideDuration={3000}
-          onClose={() => setToast(t => ({ ...t, open: false }))}
-          anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
-        >
-          <Alert onClose={() => setToast(t => ({ ...t, open: false }))} severity={toast.severity} variant="filled" sx={{ width: '100%', borderRadius: 2 }}>
-            {toast.message}
-          </Alert>
-        </Snackbar>
+        <AdminSnackbar toast={toast} onClose={hideToast} />
       </Stack>
     </motion.div>
   );

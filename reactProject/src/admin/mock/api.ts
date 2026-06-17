@@ -6,11 +6,11 @@ import { api, setAuthToken, getAuthToken, endpoints } from '../../shared/service
 import type {
   PaginatedResult, DashboardStats, AdminUser, FraudCaseRecord,
   RiskDetectionRecord, ReportRecord, BlacklistRecord, ScenarioRecord,
-  ChatSession, PointsRecord, BadgeRecord, LeaderboardEntry,
+  ChatSession, PointsRecord, BadgeRecord, BadgeDefinition, LeaderboardEntry,
   OperationLog, SystemSetting, ModelConfig, PromptTemplate,
   ModelCallLog, SentimentStats,
   SelfLearnTask, SelfLearnReviewItem, SelfLearnMaterial,
-  ActivityRecord,
+  ActivityRecord, AiEngineStatus,
 } from './types';
 
 // ==================== 辅助函数 ====================
@@ -50,9 +50,38 @@ function extractData<T>(result: any, defaultValue?: T): T {
 }
 
 // ==================== Dashboard ====================
-export async function getDashboardStats(): Promise<DashboardStats> {
-  const res = await api.get(endpoints.admin.dashboard);
+export async function getDashboardStats(range = 30): Promise<DashboardStats> {
+  const res = await api.get(endpoints.admin.dashboard, { params: { range } });
   return extractData(res) as DashboardStats;
+}
+
+/** 导出仪表盘统计数据为 CSV 文件 */
+export async function exportDashboardStats(range = 30): Promise<void> {
+  const token = getAuthToken();
+  const params = new URLSearchParams();
+  params.append('range', String(range));
+
+  const resp = await fetch(`/api${endpoints.admin.dashboardExport}?${params.toString()}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+
+  if (!resp.ok) {
+    const text = await resp.text();
+    throw new Error(text || '导出失败');
+  }
+
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  const disposition = resp.headers.get('Content-Disposition') || '';
+  const match = disposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/);
+  const filename = match ? match[1].replace(/['"]/g, '') : `dashboard_export_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 // ==================== Users ====================
@@ -178,6 +207,37 @@ export async function getChatSessionMessages(sessionId: string): Promise<ChatMes
   return data?.messages ?? [];
 }
 
+/** 导出对话数据为 CSV 文件 */
+export async function exportChatSessions(filters?: { keyword?: string; riskLevel?: string }): Promise<void> {
+  const token = getAuthToken();
+  const params = new URLSearchParams();
+  if (filters?.keyword) params.append('keyword', filters.keyword);
+  if (filters?.riskLevel) params.append('risk_level', filters.riskLevel);
+
+  const resp = await fetch(`/api${endpoints.admin.chatSessionsExport}?${params.toString()}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+
+  if (!resp.ok) {
+    const text = await resp.text();
+    throw new Error(text || '导出失败');
+  }
+
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  // 从 Content-Disposition 取文件名，或使用默认名
+  const disposition = resp.headers.get('Content-Disposition') || '';
+  const match = disposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/);
+  const filename = match ? match[1].replace(/['"]/g, '') : `chat_sessions_export_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
 // ==================== Points ====================
 export async function getPointsRecords(page = 1, pageSize = 10, filters?: Record<string, any>): Promise<PaginatedResult<PointsRecord>> {
   const res = await api.get(endpoints.admin.points, { params: { page, page_size: pageSize, ...filters } });
@@ -190,6 +250,41 @@ export async function getBadgeRecords(page = 1, pageSize = 10, filters?: Record<
   return extractList<BadgeRecord>(res);
 }
 
+export async function getBadgeDefinitions(): Promise<BadgeDefinition[]> {
+  const res = await api.get(endpoints.admin.badgeDefinitions);
+  return extractData<BadgeDefinition[]>(res) ?? [];
+}
+
+export async function createBadgeDefinition(data: {
+  id: string; name: string; emoji: string; description: string;
+  condition_type: string; condition_value: string; sort_order: number;
+}): Promise<BadgeDefinition> {
+  const res = await api.post(endpoints.admin.badges, data);
+  return extractData(res) as BadgeDefinition;
+}
+
+export async function updateBadgeDefinition(id: string, data: Partial<{
+  name: string; emoji: string; description: string;
+  condition_type: string; condition_value: string; sort_order: number;
+}>): Promise<BadgeDefinition> {
+  const res = await api.put(endpoints.admin.badgeById(id), data);
+  return extractData(res) as BadgeDefinition;
+}
+
+export async function deleteBadgeDefinition(id: string): Promise<boolean> {
+  try {
+    await api.delete(endpoints.admin.badgeById(id));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function awardBadge(userId: string, badgeId: string): Promise<any> {
+  const res = await api.post(endpoints.admin.badgeAward, { user_id: userId, badge_id: badgeId });
+  return extractData(res);
+}
+
 // ==================== Leaderboard ====================
 export async function getLeaderboard(): Promise<LeaderboardEntry[]> {
   const res = await api.get(endpoints.user.leaderboard);
@@ -200,6 +295,46 @@ export async function getLeaderboard(): Promise<LeaderboardEntry[]> {
 export async function getOperationLogs(page = 1, pageSize = 10, filters?: Record<string, any>): Promise<PaginatedResult<OperationLog>> {
   const res = await api.get(endpoints.admin.logs, { params: { page, page_size: pageSize, ...filters } });
   return extractList<OperationLog>(res);
+}
+
+/** 获取所有出现过的操作类型（去重） */
+export async function getOperationLogActions(): Promise<string[]> {
+  const res = await api.get(endpoints.admin.logsActions);
+  const data = extractData(res);
+  return Array.isArray(data) ? data : [];
+}
+
+/** 导出操作日志为 CSV 文件 */
+export async function exportOperationLogs(filters?: Record<string, any>): Promise<void> {
+  const token = getAuthToken();
+  const params = new URLSearchParams();
+  if (filters) {
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v) params.append(k, String(v));
+    });
+  }
+
+  const resp = await fetch(`/api${endpoints.admin.logsExport}?${params.toString()}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+
+  if (!resp.ok) {
+    const text = await resp.text();
+    throw new Error(text || '导出失败');
+  }
+
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  const disposition = resp.headers.get('Content-Disposition') || '';
+  const match = disposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/);
+  const filename = match ? match[1].replace(/['"]/g, '') : `operation_logs_export_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 // ==================== System Settings ====================
@@ -255,6 +390,15 @@ export async function testModelConnection(id: string): Promise<{ status: ModelCo
 export async function disconnectModelConfig(id: string): Promise<boolean> {
   try {
     await api.post(`${endpoints.admin.modelConfigs}/${id}/disconnect`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteModelConfig(id: string): Promise<boolean> {
+  try {
+    await api.delete(`${endpoints.admin.modelConfigs}/${id}`);
     return true;
   } catch {
     return false;
@@ -390,6 +534,28 @@ export async function getModelCallStats(): Promise<ModelCallStats> {
   return (extractData(res) || { todayCalls: 0, avgResponseTime: 0 }) as ModelCallStats;
 }
 
+// ==================== Per-Model Call Stats (各模型调用统计) ====================
+export interface ModelPerModelStat {
+  modelName: string;
+  modelId: string;
+  callCount: number;
+  totalTokens: number;
+  avgResponseTime: number;
+  successCount: number;
+  successRate: number;
+  color: string;
+}
+
+export interface ModelCallPerModelStats {
+  items: ModelPerModelStat[];
+  rangeDays: number;
+}
+
+export async function getModelCallPerModelStats(range = 30): Promise<ModelCallPerModelStats> {
+  const res = await api.get(endpoints.admin.modelCallPerModelStats, { params: { range } });
+  return (extractData(res) || { items: [], rangeDays: range }) as ModelCallPerModelStats;
+}
+
 // ==================== Sentiment Analysis ====================
 export async function getSentimentStats(): Promise<SentimentStats> {
   const res = await api.get(endpoints.admin.sentiment);
@@ -411,9 +577,23 @@ export async function getSelfLearnTaskById(id: string): Promise<SelfLearnTask | 
   }
 }
 
+/** 将 SelfLearnTask 的 camelCase 字段转为后端期望的 snake_case */
+function taskToSnake(data: Record<string, any>): Record<string, any> {
+  const keyMap: Record<string, string> = {
+    modelId: 'model_id', modelName: 'model_name',
+    sourceTypes: 'source_types', sourceFilter: 'source_filter',
+    generationCount: 'generation_count', topP: 'top_p',
+  };
+  const result: Record<string, any> = {};
+  for (const [k, v] of Object.entries(data)) {
+    result[keyMap[k] || k] = v;
+  }
+  return result;
+}
+
 export async function updateSelfLearnTask(id: string, data: Partial<SelfLearnTask>): Promise<SelfLearnTask | undefined> {
   try {
-    const res = await api.put(`${endpoints.admin.selfLearnTasks}/${id}`, data);
+    const res = await api.put(`${endpoints.admin.selfLearnTasks}/${id}`, taskToSnake(data));
     return extractData(res) as SelfLearnTask;
   } catch {
     return undefined;
@@ -421,7 +601,7 @@ export async function updateSelfLearnTask(id: string, data: Partial<SelfLearnTas
 }
 
 export async function createSelfLearnTask(data: Omit<SelfLearnTask, 'id' | 'createdAt' | 'totalGenerated' | 'totalReviewed' | 'totalApproved' | 'totalRejected'>): Promise<SelfLearnTask> {
-  const res = await api.post(endpoints.admin.selfLearnTasks, data);
+  const res = await api.post(endpoints.admin.selfLearnTasks, taskToSnake(data));
   return extractData(res) as SelfLearnTask;
 }
 
@@ -437,6 +617,27 @@ export async function reviewSelfLearnItem(id: string, status: SelfLearnReviewIte
   } catch {
     return undefined;
   }
+}
+
+export interface BatchReviewResult {
+  successCount: number;
+  skipCount: number;
+  failCount: number;
+  items: Array<{ id: string; status: string; reviewedBy?: string; reviewedAt?: string }>;
+  failedItems?: Array<{ id: string; error: string }>;
+}
+
+export async function reviewSelfLearnItemsBatch(
+  ids: string[],
+  status: 'approved' | 'rejected',
+  comment: string,
+): Promise<BatchReviewResult> {
+  const res = await api.put(`${endpoints.admin.selfLearnReviews}/batch`, {
+    review_ids: ids,
+    status,
+    review_comment: comment,
+  });
+  return extractData(res) as BatchReviewResult;
 }
 
 export async function getSelfLearnMaterials(page = 1, pageSize = 10, filters?: Record<string, any>): Promise<PaginatedResult<SelfLearnMaterial>> {
@@ -468,6 +669,15 @@ export async function stopSelfLearnTask(id: string): Promise<SelfLearnTask | und
     return extractData(res) as SelfLearnTask;
   } catch {
     return undefined;
+  }
+}
+
+export async function deleteSelfLearnTask(id: string): Promise<boolean> {
+  try {
+    await api.delete(`${endpoints.admin.selfLearnTasks}/${id}`);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -507,4 +717,10 @@ export async function deleteActivity(id: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+// ==================== AI 引擎实时状态 ====================
+export async function getAiEngineStatus(): Promise<AiEngineStatus> {
+  const res = await api.get(endpoints.admin.aiEngineStatus);
+  return extractData(res) as AiEngineStatus;
 }

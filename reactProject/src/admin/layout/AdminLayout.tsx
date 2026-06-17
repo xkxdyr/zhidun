@@ -3,8 +3,9 @@ import { Outlet, useLocation, useNavigate, Navigate } from 'react-router';
 import {
   Box, Drawer, AppBar, Toolbar, IconButton, InputBase, Badge, Avatar,
   Typography, MenuItem, Menu, Divider, Collapse, ListItemButton, ListItemIcon,
-  ListItemText, Tooltip, useTheme, Breadcrumbs, Link, Chip, Dialog, DialogTitle,
+  ListItemText, Tooltip, useTheme, useMediaQuery, Breadcrumbs, Link, Chip, Dialog, DialogTitle,
   DialogContent, DialogActions, Button, Stack, Popover, Paper,
+  Card, CardContent,
 } from '@mui/material';
 import {
   LayoutDashboard, Users, BookOpen, ShieldAlert, FileWarning,
@@ -12,7 +13,8 @@ import {
   BellRing, Search, LogOut, BarChart3, Award, Trophy,
   Activity, Ban, ClipboardList, Database, Layers, Bot, Brain,
   Sun, Moon, TrendingUp, LineChart, CalendarDays, CheckCheck, Trash2,
-  AlertTriangle, Info, Circle, Bell,
+  AlertTriangle, Info, Circle, Bell, Gift, School,
+  Cpu, Gauge, Zap,
 } from 'lucide-react';
 import { useAdminTheme } from '../store/themeStore';
 import { useAdminAuth } from '../store/adminAuthStore';
@@ -20,6 +22,8 @@ import {
   fetchNotifications, fetchUnreadCount, markAsRead, markAllAsRead,
   deleteNotification, onNotificationsChange, type NotificationItem,
 } from '../../shared/services/notificationCenter';
+import type { AiEngineStatus } from '../mock/types';
+import { getAiEngineStatus } from '../mock/api';
 
 interface NavItem {
   key: string;
@@ -69,6 +73,8 @@ const navItems: NavItem[] = [
       { key: 'badges', label: '勋章管理', icon: <Trophy size={16} />, path: '/admin/badges' },
       { key: 'leaderboard', label: '排行榜管理', icon: <BarChart3 size={16} />, path: '/admin/leaderboard' },
       { key: 'activities', label: '活动管理', icon: <CalendarDays size={16} />, path: '/admin/activities', chip: 'NEW' },
+      { key: 'prizes', label: '奖品管理', icon: <Gift size={16} />, path: '/admin/prizes', chip: 'NEW' },
+      { key: 'campuses', label: '校园管理', icon: <School size={16} />, path: '/admin/campuses', chip: 'NEW' },
     ],
   },
   {
@@ -78,21 +84,26 @@ const navItems: NavItem[] = [
       { key: 'notifications', label: '通知管理', icon: <Bell size={16} />, path: '/admin/notifications', chip: 'NEW' },
       { key: 'logs', label: '操作日志', icon: <ClipboardList size={16} />, path: '/admin/logs' },
       { key: 'dict', label: '数据字典', icon: <Database size={16} />, path: '/admin/dict' },
+      { key: 'help-manual', label: '帮助手册', icon: <BookOpen size={16} />, path: '/admin/help-manual', chip: 'NEW' },
     ],
   },
 ];
 
 export default function AdminLayout() {
   const [collapsed, setCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const [openKeys, setOpenKeys] = useState<string[]>(['core', 'risk', 'ai']);
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
   const [notifAnchorEl, setNotifAnchorEl] = useState<null | HTMLElement>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [searchKeyword, setSearchKeyword] = useState('');
+  const [detailNotif, setDetailNotif] = useState<NotificationItem | null>(null);
+  const [aiSideStatus, setAiSideStatus] = useState<AiEngineStatus | null>(null);
   const location = useLocation();
   const navigate = useNavigate();
   const muiTheme = useTheme();
+  const isMobile = useMediaQuery(muiTheme.breakpoints.down('md'));
   const { mode, toggleTheme } = useAdminTheme();
   const { isAuthenticated, isLoaded, admin, logout } = useAdminAuth();
 
@@ -116,6 +127,20 @@ export default function AdminLayout() {
     const unsubscribe = onNotificationsChange(() => refreshNotifications());
     return () => { clearInterval(pollTimer); unsubscribe(); };
   }, [refreshNotifications]);
+
+  // 侧边栏系统状态轮询（每 30 秒）
+  useEffect(() => {
+    getAiEngineStatus().then(setAiSideStatus).catch(() => {});
+    const aiTimer = setInterval(() => {
+      getAiEngineStatus().then(setAiSideStatus).catch(() => {});
+    }, 30000);
+    return () => clearInterval(aiTimer);
+  }, []);
+
+  // 路由切换时自动关闭移动端侧边栏
+  useEffect(() => {
+    if (isMobile) setMobileOpen(false);
+  }, [location.pathname, isMobile]);
 
   // 未认证跳转登录（使用声明式 Navigate 避免渲染期 navigate 报错）
   if (!isLoaded) return null;
@@ -165,6 +190,7 @@ export default function AdminLayout() {
         '举报': '/admin/reports', '黑名单': '/admin/blacklist', '情景': '/admin/scenarios',
         '积分': '/admin/points', '勋章': '/admin/badges', '排行': '/admin/leaderboard',
         '设置': '/admin/settings', '日志': '/admin/logs', '活动': '/admin/activities',
+        '校园': '/admin/campuses',
       };
       for (const [key, path] of Object.entries(searchMap)) {
         if (kw.includes(key)) {
@@ -236,6 +262,88 @@ export default function AdminLayout() {
           </Typography>
         )}
       </Box>
+
+      {/* 系统状态小卡片 */}
+      {!collapsed && aiSideStatus && (
+        <Box sx={{ px: 1.5, pt: 1, pb: 1.5, borderBottom: `1px solid ${muiTheme.palette.divider}` }}>
+          <Card
+            variant="outlined"
+            sx={{
+              borderRadius: 2.5,
+              bgcolor: mode === 'dark' ? 'rgba(255,255,255,0.02)' : 'rgba(79,110,247,0.03)',
+              borderColor: mode === 'dark' ? `${muiTheme.palette.divider}` : `${muiTheme.palette.primary.main}20`,
+              boxShadow: 'none',
+            }}
+          >
+            <CardContent sx={{ p: 1.5, '&:last-child': { pb: 1.5 } }}>
+              {/* Header */}
+              <Stack direction="row" spacing={1} alignItems="center" mb={1.2}>
+                <Box
+                  sx={{
+                    width: 8, height: 8, borderRadius: '50%',
+                    bgcolor: aiSideStatus.systemStatus === 'online' ? '#10b981' : aiSideStatus.systemStatus === 'degraded' ? '#f59e0b' : '#ef4444',
+                    boxShadow: `0 0 6px ${aiSideStatus.systemStatus === 'online' ? '#10b981' : aiSideStatus.systemStatus === 'degraded' ? '#f59e0b' : '#ef4444'}`,
+                  }}
+                />
+                <Typography variant="caption" fontWeight={700} sx={{ fontSize: 11 }}>
+                  系统状态
+                </Typography>
+                <Chip
+                  label={aiSideStatus.systemStatus === 'online' ? '正常' : aiSideStatus.systemStatus === 'degraded' ? '降级' : '离线'}
+                  size="small"
+                  sx={{
+                    ml: 'auto', height: 16, fontSize: 9, fontWeight: 700,
+                    bgcolor: aiSideStatus.systemStatus === 'online' ? '#10b98115' : aiSideStatus.systemStatus === 'degraded' ? '#f59e0b15' : '#ef444415',
+                    color: aiSideStatus.systemStatus === 'online' ? '#10b981' : aiSideStatus.systemStatus === 'degraded' ? '#f59e0b' : '#ef4444',
+                  }}
+                />
+              </Stack>
+
+              {/* Metrics — 3 horizontal cells */}
+              <Stack direction="row" spacing={0} sx={{ mt: 1, alignItems: 'stretch' }}>
+                {/* 引擎负载 */}
+                <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', px: 0.5 }}>
+                  <Box sx={{ height: 20, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <Cpu size={16} color={aiSideStatus.engineLoadPercent > 80 ? '#ef4444' : aiSideStatus.engineLoadPercent > 60 ? '#f59e0b' : '#10b981'} />
+                  </Box>
+                  <Typography variant="caption" fontWeight={700} sx={{ display: 'block', fontSize: 13, mt: 0.2, lineHeight: '16px', height: 16, color: aiSideStatus.engineLoadPercent > 80 ? '#ef4444' : aiSideStatus.engineLoadPercent > 60 ? '#f59e0b' : '#10b981' }}>
+                    {aiSideStatus.engineLoadPercent}%
+                  </Typography>
+                  <Typography variant="caption" color="text.disabled" sx={{ fontSize: 9, mt: 0.2, lineHeight: '12px', height: 12 }}>
+                    引擎负载
+                  </Typography>
+                </Box>
+
+                {/* 活跃用户 */}
+                <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', px: 0.5 }}>
+                  <Box sx={{ height: 20, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <Users size={16} color={muiTheme.palette.primary.main} />
+                  </Box>
+                  <Typography variant="caption" fontWeight={700} sx={{ display: 'block', fontSize: 13, mt: 0.2, lineHeight: '16px', height: 16 }}>
+                    {aiSideStatus.activeUsers?.toLocaleString()}
+                  </Typography>
+                  <Typography variant="caption" color="text.disabled" sx={{ fontSize: 9, mt: 0.2, lineHeight: '12px', height: 12 }}>
+                    活跃用户
+                  </Typography>
+                </Box>
+
+                {/* 响应延迟 */}
+                <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', px: 0.5 }}>
+                  <Box sx={{ height: 20, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <Gauge size={16} color={aiSideStatus.avgResponseTime > 2000 ? '#ef4444' : aiSideStatus.avgResponseTime > 1000 ? '#f59e0b' : '#10b981'} />
+                  </Box>
+                  <Typography variant="caption" fontWeight={700} sx={{ display: 'block', fontSize: 13, mt: 0.2, lineHeight: '16px', height: 16, color: aiSideStatus.avgResponseTime > 2000 ? '#ef4444' : aiSideStatus.avgResponseTime > 1000 ? '#f59e0b' : '#10b981' }}>
+                    {aiSideStatus.avgResponseTime}ms
+                  </Typography>
+                  <Typography variant="caption" color="text.disabled" sx={{ fontSize: 9, mt: 0.2, lineHeight: '12px', height: 12 }}>
+                    响应延迟
+                  </Typography>
+                </Box>
+              </Stack>
+            </CardContent>
+          </Card>
+        </Box>
+      )}
 
       {/* Nav */}
       <Box sx={{ flex: 1, overflow: 'auto', py: 1 }}>
@@ -328,6 +436,7 @@ export default function AdminLayout() {
         <IconButton
           onClick={() => setCollapsed(!collapsed)}
           sx={{ width: '100%', borderRadius: 0, height: 44, color: 'text.secondary' }}
+          aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
         >
           {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
         </IconButton>
@@ -337,34 +446,63 @@ export default function AdminLayout() {
 
   return (
     <Box sx={{ display: 'flex', height: '100vh', bgcolor: 'background.default' }}>
-      {/* Sidebar */}
-      <Box
-        component="nav"
-        sx={{
-          width: sidebarWidth,
-          flexShrink: 0,
-          transition: 'width 0.25s ease',
-        }}
-      >
-        <Drawer
-          variant="permanent"
+      {/* Accessibility: Skip-to-content link */}
+      <a href="#admin-main-content" className="skip-to-content">
+        跳到主要内容
+      </a>
+
+      {/* Desktop Sidebar */}
+      {!isMobile && (
+        <Box
+          component="nav"
           sx={{
             width: sidebarWidth,
             flexShrink: 0,
             transition: 'width 0.25s ease',
-            '& .MuiDrawer-paper': {
-              width: sidebarWidth,
-              boxSizing: 'border-box',
-              bgcolor: 'background.paper',
-              borderRight: `1px solid ${muiTheme.palette.divider}`,
-              transition: 'width 0.25s ease',
-              overflow: 'hidden',
-            },
           }}
         >
-          {drawerContent}
-        </Drawer>
-      </Box>
+          <Drawer
+            variant="permanent"
+            aria-label="主导航侧边栏"
+            sx={{
+              width: sidebarWidth,
+              flexShrink: 0,
+              transition: 'width 0.25s ease',
+              '& .MuiDrawer-paper': {
+                width: sidebarWidth,
+                boxSizing: 'border-box',
+                bgcolor: 'background.paper',
+                borderRight: `1px solid ${muiTheme.palette.divider}`,
+                transition: 'width 0.25s ease',
+                overflow: 'hidden',
+              },
+            }}
+          >
+            {drawerContent}
+          </Drawer>
+        </Box>
+      )}
+
+      {/* Mobile Drawer */}
+      <Drawer
+        variant="temporary"
+        aria-label="导航菜单"
+        open={mobileOpen}
+        onClose={() => setMobileOpen(false)}
+        ModalProps={{ keepMounted: true }}
+        sx={{
+          display: { xs: 'block', md: 'none' },
+          '& .MuiDrawer-paper': {
+            width: SIDEBAR_WIDTH,
+            boxSizing: 'border-box',
+            bgcolor: 'background.paper',
+            borderRight: `1px solid ${muiTheme.palette.divider}`,
+            overflow: 'hidden',
+          },
+        }}
+      >
+        {drawerContent}
+      </Drawer>
 
       {/* Main */}
       <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, overflow: 'hidden' }}>
@@ -378,8 +516,13 @@ export default function AdminLayout() {
             zIndex: muiTheme.zIndex.drawer - 1,
           }}
         >
-          <Toolbar sx={{ gap: 1.5, minHeight: '56px !important', px: '24px !important' }}>
-            <IconButton size="small" sx={{ color: 'text.secondary' }}>
+          <Toolbar sx={{ gap: 1.5, minHeight: '56px !important', px: { xs: '12px !important', md: '24px !important' } }}>
+            <IconButton
+              size="small"
+              sx={{ color: 'text.secondary' }}
+              onClick={() => isMobile ? setMobileOpen(true) : setCollapsed(!collapsed)}
+              aria-label={isMobile ? '打开导航菜单' : collapsed ? '展开侧边栏' : '收起侧边栏'}
+            >
               <MenuIcon size={18} />
             </IconButton>
 
@@ -400,6 +543,7 @@ export default function AdminLayout() {
                 value={searchKeyword}
                 onChange={e => setSearchKeyword(e.target.value)}
                 onKeyDown={handleGlobalSearch}
+                inputProps={{ 'aria-label': '搜索页面' }}
               />
             </Box>
 
@@ -455,7 +599,7 @@ export default function AdminLayout() {
                       }}
                       onClick={() => {
                         handleMarkRead(item.id);
-                        if (item.link) navigate(item.link);
+                        setDetailNotif(item);
                       }}
                     >
                       <Stack direction="row" spacing={1.5} alignItems="flex-start">
@@ -474,7 +618,7 @@ export default function AdminLayout() {
                             <Typography variant="caption" color="text.disabled" fontSize={10}>
                               {new Date(item.createdAt).toLocaleString('zh-CN')}
                             </Typography>
-                            <IconButton size="small" sx={{ p: 0.25 }} onClick={e => { e.stopPropagation(); handleDeleteNotif(item.id); }}>
+                            <IconButton size="small" sx={{ p: 0.25 }} onClick={e => { e.stopPropagation(); handleDeleteNotif(item.id); }} aria-label="删除通知">
                               <Trash2 size={12} />
                             </IconButton>
                           </Stack>
@@ -486,9 +630,111 @@ export default function AdminLayout() {
               </Box>
             </Popover>
 
+            {/* Notification detail dialog */}
+            <Dialog
+              open={Boolean(detailNotif)}
+              onClose={() => setDetailNotif(null)}
+              maxWidth="sm"
+              fullWidth
+              PaperProps={{ sx: { borderRadius: 3 } }}
+            >
+              {detailNotif && (
+                <>
+                  <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1.5, pb: 1 }}>
+                    <Box sx={{ mt: 0.2 }}>{notifIcon(detailNotif.type)}</Box>
+                    <Typography variant="h6" sx={{ flex: 1, fontSize: 16, fontWeight: 600 }}>
+                      {detailNotif.title}
+                    </Typography>
+                  </DialogTitle>
+                  <DialogContent dividers>
+                    <Stack spacing={1.5} sx={{ mb: 2 }}>
+                      <Stack direction="row" spacing={1} alignItems="center">
+                        <Chip
+                          label={{
+                            info: '信息', warning: '警告', error: '错误', success: '成功', alert: '紧急',
+                          }[detailNotif.type] || detailNotif.type}
+                          size="small"
+                          color={
+                            detailNotif.type === 'alert' || detailNotif.type === 'error' ? 'error' :
+                            detailNotif.type === 'warning' ? 'warning' :
+                            detailNotif.type === 'success' ? 'success' : 'primary'
+                          }
+                          variant="filled"
+                        />
+                        <Chip
+                          label={{
+                            system: '系统通知', risk: '风险检测', report: '举报反馈',
+                            activity: '活动通知', admin: '管理员',
+                          }[detailNotif.source] || detailNotif.source}
+                          size="small"
+                          variant="outlined"
+                        />
+                      </Stack>
+                      <Typography variant="caption" color="text.secondary">
+                        {new Date(detailNotif.createdAt).toLocaleString('zh-CN', {
+                          year: 'numeric', month: '2-digit', day: '2-digit',
+                          hour: '2-digit', minute: '2-digit',
+                        })}
+                      </Typography>
+                    </Stack>
+                    <Typography
+                      variant="body1"
+                      sx={{
+                        whiteSpace: 'pre-wrap',
+                        lineHeight: 1.8,
+                        color: 'text.primary',
+                        minHeight: 80,
+                      }}
+                    >
+                      {detailNotif.content || '暂无详细内容'}
+                    </Typography>
+                  </DialogContent>
+                  <DialogActions sx={{ px: 3, py: 2 }}>
+                    <Button
+                      onClick={async () => {
+                        await handleDeleteNotif(detailNotif.id);
+                        setDetailNotif(null);
+                      }}
+                      color="error"
+                      size="small"
+                      startIcon={<Trash2 size={14} />}
+                    >
+                      删除
+                    </Button>
+                    <Box sx={{ flex: 1 }} />
+                    {detailNotif.link && (
+                      <Button
+                        onClick={() => {
+                          const link = detailNotif.link!;
+                          setDetailNotif(null);
+                          navigate(link);
+                        }}
+                        variant="contained"
+                        size="small"
+                        sx={{ borderRadius: 2 }}
+                      >
+                        查看详情
+                      </Button>
+                    )}
+                    <Button
+                      onClick={() => setDetailNotif(null)}
+                      size="small"
+                      sx={{ borderRadius: 2 }}
+                    >
+                      关闭
+                    </Button>
+                  </DialogActions>
+                </>
+              )}
+            </Dialog>
+
             {/* User */}
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, cursor: 'pointer' }}
               onClick={e => setAnchorEl(e.currentTarget)}
+              role="button"
+              aria-label="用户菜单"
+              tabIndex={0}
+              onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setAnchorEl(e.currentTarget as HTMLElement); } }}
             >
               <Avatar
                 src={admin?.avatar || "https://api.dicebear.com/7.x/avataaars/svg?seed=admin"}
@@ -516,7 +762,7 @@ export default function AdminLayout() {
           </Toolbar>
 
           {/* Breadcrumbs */}
-          <Toolbar sx={{ minHeight: '36px !important', px: '24px !important', py: 0 }}>
+          <Toolbar sx={{ minHeight: '36px !important', px: { xs: '12px !important', md: '24px !important' }, py: 0 }}>
             <Breadcrumbs separator={<ChevronRight fontSize="small" />} aria-label="breadcrumb">
               {breadcrumbs.map((crumb, idx) =>
                 idx < breadcrumbs.length - 1 ? (
@@ -543,7 +789,9 @@ export default function AdminLayout() {
         {/* Content */}
         <Box
           component="main"
-          sx={{ flex: 1, overflow: 'auto', p: 3 }}
+          id="admin-main-content"
+          sx={{ flex: 1, overflow: 'auto', p: { xs: 1.5, sm: 2, md: 3 } }}
+          tabIndex={-1}
         >
           <Outlet />
         </Box>

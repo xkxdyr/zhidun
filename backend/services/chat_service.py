@@ -1,4 +1,6 @@
 """聊天引擎 - 基于规则的风险检测和响应 + AI 增强回复 + 流式传输"""
+import base64
+import io as _io
 import json
 import re
 import logging
@@ -13,6 +15,7 @@ from sqlalchemy import select, func
 from models.knowledge import FraudType, RiskRule, FraudCase
 from models.interaction import ChatSession, ChatMessage, RiskDetection
 from models.ai import ModelConfig, ModelCallLog, PromptTemplate
+from config import AI_REQUEST_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +31,7 @@ def detect_risk(text: str, rules: list[RiskRule]) -> dict | None:
                     "message": rule.message or f"匹配规则: {rule.name}",
                     "fraud_type": rule.fraud_type,
                     "rule_name": rule.name,
+                    "rule_id": rule.id,
                 }
         except re.error:
             continue
@@ -60,54 +64,67 @@ def detect_fraud_type(text: str, fraud_types: list[FraudType]) -> dict | None:
     return None
 
 
+# ---- 情感分析：模块级常量 + 预编译正则 ----
+_SENTIMENT_CONFIG: dict[str, dict] = {
+    "anxious": {
+        "keywords": ["害怕", "担心", "紧张", "怎么办", "急", "慌了", "焦虑", "不安", "慌张"],
+        "advice": "检测到您可能有些焦虑。遇到可疑情况时，请保持冷静，不要匆忙做决定。如有疑虑可随时拨打96110。",
+    },
+    "angry": {
+        "keywords": ["骗子", "该死", "可恶", "气死", "坑人", "报警", "混蛋", "欺骗", "愤怒", "禽兽"],
+        "advice": "检测到您可能感到愤怒。请保持冷静，建议通过正规渠道举报。保存好证据，拨打96110寻求帮助。",
+    },
+    "confused": {
+        "keywords": ["真的吗", "不确定", "是吗", "什么意思", "不懂", "不明白", "搞不清", "迷糊"],
+        "advice": "检测到您可能对当前情况感到困惑。建议您暂停操作，通过官方渠道核实信息。",
+    },
+    "negative": {
+        "keywords": ["完蛋", "被骗", "损失", "转账", "钱没了", "后悔", "完了", "血本无归", "倾家荡产"],
+        "advice": "检测到消极情绪。如果您已经遭受损失，请立即拨打110报警，并拨打96110寻求反诈帮助。",
+    },
+    "positive": {
+        "keywords": ["谢谢", "还好", "幸好", "感谢", "没问题", "真好", "太好了", "放心了"],
+        "advice": "很高兴能帮到您！请继续保持警惕，遇到可疑情况随时咨询。",
+    },
+}
+
+# 构建 keyword → (label, keyword) 索引，用于单次扫描
+_KEYWORD_MAP: dict[str, tuple[str, str]] = {}
+for _label, _cfg in _SENTIMENT_CONFIG.items():
+    for _kw in _cfg["keywords"]:
+        if _kw not in _KEYWORD_MAP or len(_SENTIMENT_CONFIG[_KEYWORD_MAP[_kw][0]]["keywords"]) < len(_cfg["keywords"]):
+            _KEYWORD_MAP[_kw] = (_label, _kw)
+del _label, _cfg, _kw
+
+# 预编译正则：所有关键词按长度降序排列（优先匹配长词）
+_KEYWORD_PATTERN = re.compile("|".join(re.escape(k) for k in sorted(_KEYWORD_MAP, key=len, reverse=True)))
+
+
 def _analyze_sentiment(text: str) -> dict:
-    """关键词匹配情绪分析，返回 {label, confidence, keywords, advice}"""
-    sentiment_rules = {
-        "anxious": {
-            "keywords": ["害怕", "担心", "紧张", "怎么办", "急", "慌了", "焦虑", "不安", "慌张"],
-            "advice": "检测到您可能有些焦虑。遇到可疑情况时，请保持冷静，不要匆忙做决定。如有疑虑可随时拨打96110。",
-        },
-        "angry": {
-            "keywords": ["骗子", "该死", "可恶", "气死", "坑人", "报警", "混蛋", "欺骗", "愤怒", "禽兽"],
-            "advice": "检测到您可能感到愤怒。请保持冷静，建议通过正规渠道举报。保存好证据，拨打96110寻求帮助。",
-        },
-        "confused": {
-            "keywords": ["真的吗", "不确定", "是吗", "什么意思", "不懂", "不明白", "搞不清", "迷糊"],
-            "advice": "检测到您可能对当前情况感到困惑。建议您暂停操作，通过官方渠道核实信息。",
-        },
-        "negative": {
-            "keywords": ["完蛋", "被骗", "损失", "转账", "钱没了", "后悔", "完了", "血本无归", "倾家荡产"],
-            "advice": "检测到消极情绪。如果您已经遭受损失，请立即拨打110报警，并拨打96110寻求反诈帮助。",
-        },
-        "positive": {
-            "keywords": ["谢谢", "还好", "幸好", "感谢", "没问题", "真好", "太好了", "放心了"],
-            "advice": "很高兴能帮到您！请继续保持警惕，遇到可疑情况随时咨询。",
-        },
-    }
+    """单次正则扫描关键词进行情绪分析，返回 {label, confidence, keywords, advice}"""
+    if not text:
+        return {"label": "neutral", "confidence": 0.5, "keywords": [], "advice": "保持警惕，遇到可疑情况随时联系。"}
 
-    matched = {}
-    for label, rule in sentiment_rules.items():
-        hits = [kw for kw in rule["keywords"] if kw in text]
-        if hits:
-            matched[label] = hits
+    # 单次扫描所有匹配
+    hits: dict[str, list[str]] = {}
+    for m in _KEYWORD_PATTERN.finditer(text):
+        kw = m.group()
+        label, _ = _KEYWORD_MAP[kw]
+        hits.setdefault(label, []).append(kw)
 
-    if not matched:
-        return {
-            "label": "neutral",
-            "confidence": 0.5,
-            "keywords": [],
-            "advice": "保持警惕，遇到可疑情况随时联系。",
-        }
+    if not hits:
+        return {"label": "neutral", "confidence": 0.5, "keywords": [], "advice": "保持警惕，遇到可疑情况随时联系。"}
 
-    best_label = max(matched, key=lambda k: len(matched[k]))
-    best_keywords = matched[best_label]
+    # 选中匹配数最多的标签
+    best_label = max(hits, key=lambda k: len(hits[k]))
+    best_keywords = hits[best_label]
     confidence = min(0.5 + len(best_keywords) * 0.15, 0.95)
 
     return {
         "label": best_label,
         "confidence": round(confidence, 2),
         "keywords": best_keywords,
-        "advice": sentiment_rules[best_label]["advice"],
+        "advice": _SENTIMENT_CONFIG[best_label]["advice"],
     }
 
 
@@ -244,6 +261,33 @@ def build_chat_response(text: str, risk: dict | None, fraud_type: dict | None, f
 
 # ==================== AI 增强回复 ====================
 
+def _try_ocr_from_base64(image_url: str) -> str:
+    """尝试从 base64 图片中提取 OCR 文字。失败时返回空字符串。"""
+    if not image_url or not image_url.startswith("data:image/"):
+        return ""
+    try:
+        from PIL import Image
+        import pytesseract
+        
+        # 解析 data:image/xxx;base64,...
+        _header, b64_data = image_url.split(",", 1)
+        img_bytes = base64.b64decode(b64_data)
+        image = Image.open(_io.BytesIO(img_bytes))
+        # 压缩大图以提高 OCR 速度（最大 1024px）
+        w, h = image.size
+        if max(w, h) > 1024:
+            ratio = 1024.0 / max(w, h)
+            image = image.resize((int(w * ratio), int(h * ratio)), Image.LANCZOS)
+        text = pytesseract.image_to_string(image, lang='chi_sim+eng')
+        return text.strip()
+    except ImportError:
+        logger.info("OCR 回退：pytesseract 未安装，跳过图片文字识别")
+        return ""
+    except Exception as e:
+        logger.warning(f"OCR 回退失败: {e}")
+        return ""
+
+
 def _build_multimodal_content(
     text: str,
     image_url: str,
@@ -254,16 +298,21 @@ def _build_multimodal_content(
     """根据模型能力构建多模态用户消息的 content 字段。
     
     纯文本时返回字符串；有图片时返回 OpenAI/Anthropic 兼容的 content 数组。
-    注意：语音不支持直接通过 Chat API 传入，仅附加文本提示。
+    如果模型不支持视觉，自动尝试 OCR 提取图片文字注入文本上下文。
     """
-    has_image = bool(image_url) and model.supports_vision == 1
+    has_image = bool(image_url)
+    image_mime = ""
+    if has_image:
+        _m = re.match(r"data:([^;]+)", image_url)
+        if _m:
+            image_mime = _m.group(1)
 
     if not has_image:
         return text
 
-    parts = [{"type": "text", "text": text}]
-
-    if has_image:
+    # 视觉模型 → 直接传图
+    if model.supports_vision == 1:
+        parts = [{"type": "text", "text": text}]
         if provider == "anthropic":
             m = re.match(r"data:([^;]+);base64,(.+)", image_url)
             if m:
@@ -276,17 +325,29 @@ def _build_multimodal_content(
                     },
                 })
         else:
-            # OpenAI 兼容格式（detail=low 减少 token 消耗）
             parts.append({
                 "type": "image_url",
                 "image_url": {"url": image_url, "detail": "low"},
             })
+        return parts
 
-    # 语音无法通过 Chat API 原生传入，但前端已通过浏览器 STT 转录为文字
-    # 此处不附加额外提示，避免与前端已转录的 text 内容冲突
-    # voice_url 用于保存语音文件到数据库
-
-    return parts
+    # 无视觉模型 → OCR 回退
+    ocr_text = _try_ocr_from_base64(image_url)
+    if ocr_text:
+        logger.info(f"OCR 回退成功，提取到 {len(ocr_text)} 个字符")
+        return (
+            f"{text}\n\n"
+            f"[用户发送了一张图片（{image_mime}），AI 自动识别图中文字如下]\n"
+            f"---\n{ocr_text}\n---\n"
+            f"请以上述识别的文字内容为准进行分析和回复。"
+        )
+    else:
+        logger.info(f"图片无视觉模型且 OCR 为空，仅以文本方式处理")
+        return (
+            f"{text}\n\n"
+            f"[用户发送了一张图片（{image_mime}），但当前 AI 模型不支持图片识别，"
+            f"且OCR无法提取图中文字。请基于用户的文字说明进行分析，并提示用户当前不支持图片分析。]"
+        )
 
 
 async def _auto_adjust_weights(db: AsyncSession, models: list[ModelConfig]) -> dict[str, int]:
@@ -684,7 +745,7 @@ async def build_ai_chat_response(
             }
             headers = {"Authorization": f"Bearer {model.api_key}", "Content-Type": "application/json"}
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=AI_REQUEST_TIMEOUT) as client:
             resp = await client.post(model.api_endpoint, json=payload, headers=headers)
 
         elapsed_ms = round((_time.time() - start) * 1000)
@@ -865,7 +926,7 @@ async def stream_ai_chat_response(
     start = _time.time()
 
     try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with httpx.AsyncClient(timeout=AI_REQUEST_TIMEOUT * 2) as client:
             async with client.stream("POST", model.api_endpoint, json=payload, headers=headers) as resp:
                 if resp.status_code != 200:
                     err_body = await resp.aread()

@@ -1,18 +1,793 @@
 """种子数据 - 初始化数据库"""
+import hashlib
 import json
-from datetime import datetime, timezone
-from sqlalchemy import select
+import random
+from datetime import datetime, timezone, timedelta
+from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from passlib.hash import bcrypt
 from database import async_session
-from models.user import User, Badge, PointsRecord
-from models.knowledge import FraudType, FraudCase, Scenario, ScenarioStep, ScenarioChoice, RiskRule
+from models.user import User, Badge, PointsRecord, gen_id
+from models.knowledge import FraudType, FraudCase, Scenario, ScenarioStep, ScenarioChoice, RiskRule, KnowledgeArticle
 from models.management import SystemSetting, DictItem, Activity, OperationLog
-from models.interaction import Blacklist
-from models.ai import ModelConfig, PromptTemplate
+from models.interaction import Blacklist, ChatSession, ChatMessage
+from models.ai import ModelConfig, PromptTemplate, ModelCallLog, SelfLearnTask, SelfLearnReview, SelfLearnMaterial
 from models.notification import Notification
+from models.shop import Prize
+from models.user import Campus, CampusMember
 
 now = lambda: datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+async def _seed_operation_logs(db: AsyncSession, admin):
+    """为管理员生成操作日志种子数据"""
+    import random
+    base_time = datetime.now(timezone.utc)
+    
+    actions_map = [
+        ("登录系统", "管理后台", "管理员登录管理后台"),
+        ("查看用户", "用户管理", "查看了用户列表"),
+        ("编辑案例", "诈骗案例库", "编辑了诈骗案例信息"),
+        ("删除记录", "用户管理", "删除了异常用户记录"),
+        ("审核举报", "举报管理", "审核处理了用户举报"),
+        ("发布公告", "系统管理", "发布了新的系统公告"),
+        ("修改设置", "系统设置", "修改了系统配置参数"),
+        ("导出数据", "数据管理", "导出了统计数据报表"),
+        ("添加黑名单", "黑名单管理", "添加了新的黑名单条目"),
+        ("处理风险检测", "风险规则", "处理并调整了风险检测规则"),
+        ("创建活动", "活动管理", "创建了新的运营活动"),
+        ("编辑字典", "数据字典", "更新了数据字典项"),
+        ("管理勋章", "勋章管理", "调整了用户勋章配置"),
+        ("查看统计", "数据看板", "查看了平台数据统计"),
+        ("配置AI模型", "AI模型配置", "调整了AI模型参数"),
+        ("处理兑换", "积分商城", "处理了用户积分兑换申请"),
+    ]
+    
+    ips = ["192.168.1.100", "192.168.1.101", "10.0.0.50", "10.0.0.51", "127.0.0.1"]
+    
+    for i in range(40):
+        days_ago = random.randint(0, 30)
+        hours_ago = random.randint(0, 23)
+        mins_ago = random.randint(0, 59)
+        log_time = base_time - timedelta(days=days_ago, hours=hours_ago, minutes=mins_ago)
+        
+        action, target, detail_base = random.choice(actions_map)
+        detail = f"{detail_base}（{log_time.strftime('%m月%d日 %H:%M')}）"
+        
+        db.add(OperationLog(
+            id=gen_id(),
+            operator_id=admin.id,
+            operator_name=admin.nickname,
+            action=action,
+            target=target,
+            detail=detail,
+            ip=random.choice(ips),
+            created_at=log_time.strftime("%Y-%m-%d %H:%M:%S"),
+        ))
+
+
+async def _seed_self_learn_data(db: AsyncSession):
+    """初始化自我学习种子数据：任务 + 审核记录 + 素材库，数据统计一致。"""
+    # 先创建一个参考模型配置（无真实 API Key，仅作参考）
+    ref_model_id = "model_seed_ref"
+    existing_model = await db.execute(select(ModelConfig).where(ModelConfig.id == ref_model_id))
+    if not existing_model.scalar_one_or_none():
+        db.add(ModelConfig(
+            id=ref_model_id, name="反诈学习参考模型", provider="openai",
+            model_name="gpt-4o-mini", api_endpoint="https://api.openai.com/v1/chat/completions",
+            api_key="", status="disconnected", is_default=0,
+            supports_vision=0, supports_audio=0,
+            applicable_scenarios=json.dumps(["反诈劝阻", "知识问答"]),
+            created_at=now(), updated_at=now(),
+        ))
+        await db.flush()
+
+    # ---- 任务 1：诈骗案例扩展学习 ----
+    slt1_id = "slt_init_01"
+    task1_reviewed = 8
+    task1_approved = 6
+    task1_rejected = 2
+    task1_generated = task1_reviewed
+
+    db.add(SelfLearnTask(
+        id=slt1_id, name="诈骗案例扩展学习", model_id=ref_model_id,
+        model_name="反诈学习参考模型",
+        source_types=json.dumps(["fraud_case"], ensure_ascii=False),
+        source_filter="high", generation_count=30,
+        temperature=0.8, top_p=0.92, status="completed", enabled=1, version="v2.1",
+        total_generated=task1_generated, total_reviewed=task1_reviewed,
+        total_approved=task1_approved, total_rejected=task1_rejected,
+        created_at=now(), started_at=now(), completed_at=now(),
+    ))
+    await db.flush()
+
+    # ---- 任务 2：反诈话术/规则生成 ----
+    slt2_id = "slt_init_02"
+    task2_reviewed = 6
+    task2_approved = 4
+    task2_rejected = 2
+    task2_generated = task2_reviewed
+
+    db.add(SelfLearnTask(
+        id=slt2_id, name="反诈话术与规则生成", model_id=ref_model_id,
+        model_name="反诈学习参考模型",
+        source_types=json.dumps(["script", "risk_rule"], ensure_ascii=False),
+        source_filter="active", generation_count=20,
+        temperature=0.7, top_p=0.9, status="running", enabled=1, version="v1.5",
+        total_generated=task2_generated, total_reviewed=task2_reviewed,
+        total_approved=task2_approved, total_rejected=task2_rejected,
+        created_at=now(), started_at=now(),
+    ))
+    await db.flush()
+
+    # ---- 任务 3：知识条目生成（待启动） ----
+    slt3_id = "slt_init_03"
+    db.add(SelfLearnTask(
+        id=slt3_id, name="反诈知识库扩充", model_id=ref_model_id,
+        model_name="反诈学习参考模型",
+        source_types=json.dumps(["knowledge"], ensure_ascii=False),
+        source_filter="high", generation_count=20,
+        temperature=0.6, top_p=0.85, status="idle", enabled=1, version="v1.0",
+        total_generated=0, total_reviewed=0,
+        total_approved=0, total_rejected=0,
+        created_at=now(),
+    ))
+    await db.flush()
+
+    # ---- 多样化审核记录 ----
+    _reviews_seed = [
+        # task1 - fraud_case (6 approved, 2 pending)
+        {
+            "task_id": slt1_id, "task_name": "诈骗案例扩展学习", "version": "v2.1",
+            "type": "fraud_case", "status": "approved",
+            "source_ids": json.dumps(["brushing"]),
+            "source_names": json.dumps(["刷单返利诈骗"], ensure_ascii=False),
+            "original": json.dumps([{"name": "刷单返利诈骗", "riskLevel": "high"}], ensure_ascii=False),
+            "generated": json.dumps({
+                "name": "虚拟货币刷单诈骗", "shortName": "虚拟货币刷单",
+                "description": "以刷单返利为名诱导受害者购买虚拟货币，利用区块链匿名性实施诈骗的新型变种。",
+                "characteristics": ["要求购买USDT等虚拟货币充值", "返利以虚拟货币形式发放", "利用去中心化特性逃避追踪"],
+                "typicalScript": ['"先买100 USDT充值到平台"', '"返利直接打到你的钱包地址"'],
+                "redFlags": ["要求购买虚拟货币", "返利不通过银行转账", "平台钱包地址频繁更换"],
+                "keywords": ["虚拟货币", "USDT", "刷单", "区块链返利"],
+                "riskLevel": "critical", "emoji": "🪙",
+            }, ensure_ascii=False),
+            "ai_score": 85, "ai_eval": "生成案例结构完整，描述真实可信，与原样本差异明显。",
+            "risk": "low", "risk_reason": "生成内容与原样本差异大，引入了虚拟货币新维度",
+            "comment": "内容合理，已加入案例库",
+        },
+        {
+            "task_id": slt1_id, "task_name": "诈骗案例扩展学习", "version": "v2.1",
+            "type": "fraud_case", "status": "approved",
+            "source_ids": json.dumps(["impersonation"]),
+            "source_names": json.dumps(["冒充公检法诈骗"], ensure_ascii=False),
+            "original": json.dumps([{"name": "冒充公检法诈骗", "riskLevel": "critical"}], ensure_ascii=False),
+            "generated": json.dumps({
+                "name": "冒充卫健委疫情诈骗", "shortName": "冒充卫健委",
+                "description": "冒充卫健委或疾控中心工作人员，以疫情流调、健康码异常为由诱导下载恶意APP并窃取资金。",
+                "characteristics": ["谎称健康码/核酸结果异常", "要求下载'流调'APP填写信息", "以疫情管控为由制造紧迫感"],
+                "typicalScript": ['"您的核酸检测结果异常，请配合下载APP复核"', '"如不配合将赋红码处理"'],
+                "redFlags": ["陌生来电自称卫健委/疾控中心", "要求下载非官方应用商店APP", "要求提供银行卡信息"],
+                "keywords": ["卫健委", "疫情", "健康码", "核酸检测", "流调"],
+                "riskLevel": "high", "emoji": "🦠",
+            }, ensure_ascii=False),
+            "ai_score": 88, "ai_eval": "案例紧跟时事，描述具体可信，防范建议实用。",
+            "risk": "low", "risk_reason": "与冒充公检法有结构关联但场景完全不同",
+            "comment": "内容合理，已加入案例库",
+        },
+        {
+            "task_id": slt1_id, "task_name": "诈骗案例扩展学习", "version": "v2.1",
+            "type": "fraud_case", "status": "approved",
+            "source_ids": json.dumps(["telecom"]),
+            "source_names": json.dumps(["电信诈骗"], ensure_ascii=False),
+            "original": json.dumps([{"name": "电信诈骗", "riskLevel": "high"}], ensure_ascii=False),
+            "generated": json.dumps({
+                "name": "快递丢失理赔诈骗", "shortName": "快递理赔",
+                "description": "冒充快递公司客服，以快递丢失双倍理赔为由，诱导受害者点击钓鱼链接填写银行卡信息。",
+                "characteristics": ["准确说出受害者快递单号和购买物品", "以双倍理赔为诱饵", "发送钓鱼链接要求填写银行卡"],
+                "typicalScript": ['"您的快递在运输途中丢失，我们将双倍理赔"', '"请点击链接填写退款信息"'],
+                "redFlags": ["理赔金额远超快递价值", "要求点击陌生链接", "需要提供银行卡CVV码"],
+                "keywords": ["快递", "丢失", "理赔", "双倍退款", "钓鱼链接"],
+                "riskLevel": "high", "emoji": "📦",
+            }, ensure_ascii=False),
+            "ai_score": 82, "ai_eval": "场景真实常见，防范建议针对性强。",
+            "risk": "low", "risk_reason": "场景独立于原样本电信诈骗",
+            "comment": "内容合理，已加入案例库",
+        },
+        {
+            "task_id": slt1_id, "task_name": "诈骗案例扩展学习", "version": "v2.1",
+            "type": "fraud_case", "status": "approved",
+            "source_ids": json.dumps(["game_trading"]),
+            "source_names": json.dumps(["游戏交易诈骗"], ensure_ascii=False),
+            "original": json.dumps([{"name": "游戏交易诈骗", "riskLevel": "medium"}], ensure_ascii=False),
+            "generated": json.dumps({
+                "name": "游戏代练盗号诈骗", "shortName": "代练盗号",
+                "description": "以游戏代练、帮上分为名获取受害者账号密码，登录后转移游戏资产并修改绑定信息。",
+                "characteristics": ["以低价代练吸引玩家", "要求提供账号密码或扫码登录", "登录后立即修改绑定手机/邮箱"],
+                "typicalScript": ['"王者百星代练，只要50元"', '"扫这个二维码登录我帮你打，打完付钱"'],
+                "redFlags": ["要求提供账号密码或扫码登录", "价格远低于市场价", "要求关闭设备锁/安全保护"],
+                "keywords": ["代练", "上分", "扫码", "账号", "盗号"],
+                "riskLevel": "high", "emoji": "🎮",
+            }, ensure_ascii=False),
+            "ai_score": 80, "ai_eval": "案例覆盖了常见游戏诈骗变种，实用性强。",
+            "risk": "low", "risk_reason": "与原样本结构不同，引入了代练场景",
+            "comment": "内容合理，已加入案例库",
+        },
+        {
+            "task_id": slt1_id, "task_name": "诈骗案例扩展学习", "version": "v2.1",
+            "type": "fraud_case", "status": "approved",
+            "source_ids": json.dumps(["campus_loan"]),
+            "source_names": json.dumps(["校园贷诈骗"], ensure_ascii=False),
+            "original": json.dumps([{"name": "校园贷诈骗", "riskLevel": "high"}], ensure_ascii=False),
+            "generated": json.dumps({
+                "name": "培训贷诈骗", "shortName": "培训贷",
+                "description": "以高薪就业培训为诱饵，诱导学生签订培训合同并办理高息贷款，培训质量低下甚至跑路。",
+                "characteristics": ["以IT/设计等热门行业培训为幌子", "承诺包就业、高薪", "培训贷实际为高利贷"],
+                "typicalScript": ['"学完包就业，月薪1万起"', '"没钱交学费没关系，可以办分期"'],
+                "redFlags": ["承诺包就业高薪", "诱导签署贷款合同", "合同中含有高额违约金条款"],
+                "keywords": ["培训", "包就业", "分期", "贷款", "IT培训"],
+                "riskLevel": "high", "emoji": "💼",
+            }, ensure_ascii=False),
+            "ai_score": 83, "ai_eval": "培训贷是近年高发案件类型，案例描述准确。",
+            "risk": "low", "risk_reason": "培训贷与校园贷场景不同但受众重合",
+            "comment": "内容合理，已加入案例库",
+        },
+        {
+            "task_id": slt1_id, "task_name": "诈骗案例扩展学习", "version": "v2.1",
+            "type": "fraud_case", "status": "approved",
+            "source_ids": json.dumps(["fake_investment"]),
+            "source_names": json.dumps(["虚假投资理财诈骗"], ensure_ascii=False),
+            "original": json.dumps([{"name": "虚假投资理财诈骗", "riskLevel": "critical"}], ensure_ascii=False),
+            "generated": json.dumps({
+                "name": "NFT数字藏品投资诈骗", "shortName": "NFT藏品诈骗",
+                "description": "以稀有NFT数字藏品高回报为诱饵，搭建虚假交易平台，人为操控价格后卷款跑路。",
+                "characteristics": ["炒作NFT概念制造稀缺感", "社群内托烘托价格", "平台突然关闭无法提现"],
+                "typicalScript": ['"这批限量NFT至少翻5倍"', '"群友都赚了，你还在犹豫吗"'],
+                "redFlags": ["承诺具体收益倍数", "社群内大量晒单带动FOMO情绪", "平台无法在公开市场验证"],
+                "keywords": ["NFT", "数字藏品", "元宇宙", "区块链投资", "限时抢购"],
+                "riskLevel": "critical", "emoji": "🎨",
+            }, ensure_ascii=False),
+            "ai_score": 86, "ai_eval": "覆盖新兴NFT诈骗类型，时效性强。",
+            "risk": "low", "risk_reason": "NFT场景与股票期货投资完全不同",
+            "comment": "内容合理，已加入案例库",
+        },
+        # task1 - 2 pending
+        {
+            "task_id": slt1_id, "task_name": "诈骗案例扩展学习", "version": "v2.1",
+            "type": "fraud_case", "status": "pending",
+            "source_ids": json.dumps(["romance_scam"]),
+            "source_names": json.dumps(["网恋交友诈骗"], ensure_ascii=False),
+            "original": json.dumps([{"name": "网恋交友诈骗", "riskLevel": "high"}], ensure_ascii=False),
+            "generated": json.dumps({
+                "name": "冒充军人婚恋诈骗", "shortName": "冒充军人",
+                "description": "冒充现役军人身份，通过社交平台与受害者建立恋爱关系后，以转业安置费冻结等为由实施诈骗。",
+                "characteristics": ["展示伪造的军装照和军官证", "以部队管理严格为由拒绝视频", "编造转业安置费被冻结等紧急情况"],
+                "typicalScript": ['"我在部队不能随便视频"', '"我的转业安置费被海关扣了需要周转"'],
+                "redFlags": ["自称军人但无法视频验证", "频繁更换驻地信息", "要求转账到非本人账户"],
+                "keywords": ["军人", "军恋", "转业", "海关扣押", "周转"],
+                "riskLevel": "critical", "emoji": "🪖",
+            }, ensure_ascii=False),
+            "ai_score": 90, "ai_eval": "冒充军人是婚恋诈骗的高危变种，案例描述详实。",
+            "risk": "medium", "risk_reason": "与网恋诈骗场景高度相似，仅身份不同",
+            "comment": "",
+        },
+        {
+            "task_id": slt1_id, "task_name": "诈骗案例扩展学习", "version": "v2.1",
+            "type": "fraud_case", "status": "pending",
+            "source_ids": json.dumps(["telecom"]),
+            "source_names": json.dumps(["电信诈骗"], ensure_ascii=False),
+            "original": json.dumps([{"name": "电信诈骗", "riskLevel": "high"}], ensure_ascii=False),
+            "generated": json.dumps({
+                "name": "机票退改签诈骗", "shortName": "机票退改签",
+                "description": "冒充航空公司客服，以航班取消或延误需退改签为由，引导受害者操作转账或提供验证码。",
+                "characteristics": ["精准掌握受害者航班信息", "以天气原因/机械故障为由", "引导操作ATM或手机银行"],
+                "typicalScript": ['"您的航班因天气原因取消，请办理退票"', '"需要您验证身份后原路退款"'],
+                "redFlags": ["来电显示非航空公司官方号码", "要求操作ATM机或网银", "要求提供短信验证码"],
+                "keywords": ["航班", "退票", "延误", "航空公司", "验证码"],
+                "riskLevel": "high", "emoji": "✈️",
+            }, ensure_ascii=False),
+            "ai_score": 87, "ai_eval": "机票退改签诈骗高发且危害大，案例质量好。",
+            "risk": "low", "risk_reason": "场景独立，与电信诈骗仅渠道相关",
+            "comment": "",
+        },
+        # task2 - script (2 approved)
+        {
+            "task_id": slt2_id, "task_name": "反诈话术与规则生成", "version": "v1.5",
+            "type": "script", "status": "approved",
+            "source_ids": json.dumps(["brushing"]),
+            "source_names": json.dumps(["刷单返利诈骗"], ensure_ascii=False),
+            "original": json.dumps([{"script": "我是某宝商家，需要刷单提升销量", "fraud_type": "刷单返利诈骗"}], ensure_ascii=False),
+            "generated": json.dumps({
+                "script": "您好，我们平台正在招测试员，只需要在APP上完成简单操作就能获得佣金，每天稳定收入300-500元。",
+                "variants": [
+                    "我们平台急招线上兼职，时间自由操作简单，日结300+",
+                    "测试电商平台任务流程，每个任务佣金5-20元，不限时间地点"
+                ],
+                "target_audience": "在校大学生和宝妈群体",
+                "response_strategy": "直接表明刷单违法，引导受害者意识到'先垫付'是核心骗术",
+            }, ensure_ascii=False),
+            "ai_score": 78, "ai_eval": "话术贴近真实诈骗场景，语言自然。",
+            "risk": "low", "risk_reason": "与原样本话术风格相似但内容不同",
+            "comment": "内容合理，已加入话术库",
+        },
+        {
+            "task_id": slt2_id, "task_name": "反诈话术与规则生成", "version": "v1.5",
+            "type": "script", "status": "approved",
+            "source_ids": json.dumps(["impersonation"]),
+            "source_names": json.dumps(["冒充公检法诈骗"], ensure_ascii=False),
+            "original": json.dumps([{"script": "我是市公安局，您的银行卡涉及一起洗钱案件", "fraud_type": "冒充公检法诈骗"}], ensure_ascii=False),
+            "generated": json.dumps({
+                "script": "你好，我是市中级人民法院的，你名下的一张银行卡涉嫌跨境洗钱，现在需要你配合我们进行资金清查。",
+                "variants": [
+                    "您好，这里是市公安局经侦支队，您的身份信息被用于开设洗钱账户",
+                    "我们是检察院的，你涉及一起重大经济案件，请立即配合调查"
+                ],
+                "target_audience": "中老年人及法律意识薄弱群体",
+                "response_strategy": "明确告知公检法不会电话办案，引导拨打110核实",
+            }, ensure_ascii=False),
+            "ai_score": 82, "ai_eval": "模仿公检法话术逼真，可用于反诈培训。",
+            "risk": "medium", "risk_reason": "话术结构与原样本高度相似",
+            "comment": "内容合理，已加入话术库",
+        },
+        # task2 - risk_rule (2 approved)
+        {
+            "task_id": slt2_id, "task_name": "反诈话术与规则生成", "version": "v1.5",
+            "type": "risk_rule", "status": "approved",
+            "source_ids": json.dumps(["risk_rule_1"]),
+            "source_names": json.dumps(["转账关键词检测"], ensure_ascii=False),
+            "original": json.dumps([{"name": "转账关键词检测", "pattern": "已经转账|已付款|付了钱", "level": "critical"}], ensure_ascii=False),
+            "generated": json.dumps({
+                "name": "共享屏幕关键词检测",
+                "pattern": "共享屏幕|屏幕共享|远程.*协助|投屏|同屏|录屏",
+                "level": "critical",
+                "fraud_type": "电信诈骗",
+                "intent_type": "keyword",
+                "message": "高度警惕！对方要求您开启屏幕共享是诈骗的典型特征，切勿同意！",
+            }, ensure_ascii=False),
+            "ai_score": 88, "ai_eval": "共享屏幕是新型诈骗手法，规则定义准确。",
+            "risk": "low", "risk_reason": "关键词与原始规则完全不同",
+            "comment": "规则已配置并生效",
+        },
+        {
+            "task_id": slt2_id, "task_name": "反诈话术与规则生成", "version": "v1.5",
+            "type": "risk_rule", "status": "approved",
+            "source_ids": json.dumps(["risk_rule_2"]),
+            "source_names": json.dumps(["安全账户话术"], ensure_ascii=False),
+            "original": json.dumps([{"name": "安全账户话术", "pattern": "安全账户|配合调查|涉嫌洗钱", "level": "critical"}], ensure_ascii=False),
+            "generated": json.dumps({
+                "name": "虚假通缉令/逮捕令检测",
+                "pattern": "通缉令|逮捕令|拘留证|冻结令|刑事.*拘捕|刑事.*逮捕|检察院.*批准",
+                "level": "critical",
+                "fraud_type": "冒充公检法",
+                "intent_type": "context",
+                "message": "公安机关不会通过网络发送通缉令/逮捕令！这是冒充公检法诈骗的典型手法。",
+            }, ensure_ascii=False),
+            "ai_score": 90, "ai_eval": "覆盖冒充公检法诈骗的核心特征，规则质量高。",
+            "risk": "low", "risk_reason": "关键词组合与原规则完全不重叠",
+            "comment": "规则已配置并生效",
+        },
+        # task2 - 2 pending (script + risk_rule)
+        {
+            "task_id": slt2_id, "task_name": "反诈话术与规则生成", "version": "v1.5",
+            "type": "script", "status": "pending",
+            "source_ids": json.dumps(["fake_investment"]),
+            "source_names": json.dumps(["虚假投资理财诈骗"], ensure_ascii=False),
+            "original": json.dumps([{"script": "我有内部炒股/期货消息", "fraud_type": "虚假投资理财诈骗"}], ensure_ascii=False),
+            "generated": json.dumps({
+                "script": "老师，我在这个平台已经赚了50万了，你要不要也试试？我把邀请链接发你，新人首投还有红包。",
+                "variants": [
+                    "跟着我操作，每个月至少20%的收益，比放银行强多了",
+                    "这个项目只有内部人员才知道，名额有限，先到先得"
+                ],
+                "target_audience": "有闲置资金但投资知识薄弱的中青年",
+                "response_strategy": "强调任何承诺具体收益的投资都是骗局，引导通过正规渠道投资",
+            }, ensure_ascii=False),
+            "ai_score": 75, "ai_eval": "话术自然，利用了社交信任和收益焦虑。",
+            "risk": "low", "risk_reason": "话术内容独立创作",
+            "comment": "",
+        },
+        {
+            "task_id": slt2_id, "task_name": "反诈话术与规则生成", "version": "v1.5",
+            "type": "risk_rule", "status": "pending",
+            "source_ids": json.dumps(["risk_rule_3"]),
+            "source_names": json.dumps(["充值垫付检测"], ensure_ascii=False),
+            "original": json.dumps([{"name": "充值垫付检测", "pattern": "充值.*返|垫付.*退回", "level": "high"}], ensure_ascii=False),
+            "generated": json.dumps({
+                "name": "任务连单/升级单检测",
+                "pattern": "连单|三联单|升级.*任务|任务.*升级|补.*任务|任务.*未完成",
+                "level": "high",
+                "fraud_type": "刷单返利",
+                "intent_type": "keyword",
+                "message": "以'连单''任务升级'为由要求持续充值，是刷单诈骗的典型特征！请立即停止。",
+            }, ensure_ascii=False),
+            "ai_score": 84, "ai_eval": "精准命中刷单诈骗的升级套路话术。",
+            "risk": "low", "risk_reason": "关键词与原规则互补但不重叠",
+            "comment": "",
+        },
+    ]
+
+    for item in _reviews_seed:
+        review_id = gen_id()
+        is_approved = item["status"] == "approved"
+        db.add(SelfLearnReview(
+            id=review_id, task_id=item["task_id"], task_name=item["task_name"],
+            version=item["version"], source_ids=item["source_ids"],
+            source_names=item["source_names"],
+            generated_type=item["type"], generated_data=item["generated"],
+            original_data=item["original"],
+            ai_score=item["ai_score"], ai_evaluation=item["ai_eval"],
+            contamination_risk=item["risk"], risk_reason=item["risk_reason"],
+            status=item["status"],
+            reviewed_by="管理员" if is_approved else "",
+            reviewed_at=now() if is_approved else "",
+            review_comment=item.get("comment", ""),
+            created_at=now(),
+        ))
+        if is_approved:
+            await db.flush()
+            gen_str = item["generated"] if isinstance(item["generated"], str) else json.dumps(item["generated"], ensure_ascii=False)
+            fingerprint = hashlib.md5(gen_str.encode()).hexdigest()[:12]
+            merged_to = {
+                "fraud_case": "fraud_case_library",
+                "script": "knowledge_base",
+                "risk_rule": "risk_rule_engine",
+                "knowledge": "knowledge_base",
+            }.get(item["type"], "knowledge_base")
+            db.add(SelfLearnMaterial(
+                id=gen_id(), review_item_id=review_id,
+                version=item["version"], type=item["type"],
+                content=gen_str, source_task_id=item["task_id"],
+                source_task_name=item["task_name"],
+                source_version=item["version"],
+                merged_to=merged_to, merged_at=now(), merged_by="管理员",
+                is_active=1, fingerprint=fingerprint,
+            ))
+
+    await db.flush()
+    print("[seed] 自我学习种子数据已创建（3个任务、14条审核、10条素材）")
+
+
+async def _seed_ai_engine_data(db: AsyncSession):
+    """初始化 AI 引擎状态相关种子数据：ModelConfig / PromptTemplate / ModelCallLog / ChatSession / KnowledgeArticle。
+    幂等：按表检查，缺失则补充。"""
+    base_time = datetime.now(timezone.utc)
+    today_str = base_time.strftime("%Y-%m-%d")
+
+    # 检查各表是否已有数据
+    has_today_calls = ((await db.execute(
+        select(func.count()).select_from(ModelCallLog).where(ModelCallLog.created_at.like(f"{today_str}%"))
+    )).scalar() or 0) >= 10  # 至少10条今日记录才算有数据
+    has_sessions = ((await db.execute(
+        select(func.count()).select_from(ChatSession).where(ChatSession.ended_at == "")
+    )).scalar() or 0) > 0
+    has_articles = ((await db.execute(
+        select(func.count()).select_from(KnowledgeArticle).where(KnowledgeArticle.status == "published")
+    )).scalar() or 0) > 0
+    has_prompts = ((await db.execute(
+        select(func.count()).select_from(PromptTemplate)
+    )).scalar() or 0) > 0
+
+    if has_today_calls and has_sessions and has_articles and has_prompts:
+        print(f"[seed] AI 引擎数据已完整，跳过")
+        return
+
+    print("[seed] 正在补充 AI 引擎种子数据...")
+
+    # ============ 1. 模型配置：确保有在线模型 ============
+    ref_model = (await db.execute(select(ModelConfig).where(ModelConfig.id == "model_seed_ref"))).scalar_one_or_none()
+    if ref_model:
+        ref_model.status = "connected"
+        ref_model.response_time = 350
+        ref_model.is_default = 1
+        ref_model.api_key = "sk-seed-demo-****"
+    
+    # 添加更多模型
+    extra_models = [
+        ("model_qwen", "通义千问 Turbo", "qwen", "qwen-turbo", "connected", 280, 120, 1),
+        ("model_glm", "智谱 GLM-4", "glm", "glm-4", "connected", 420, 95, 1),
+        ("model_deepseek", "DeepSeek V3", "deepseek", "deepseek-chat", "connected", 310, 100, 1),
+        ("model_hunyuan", "腾讯混元", "hunyuan", "hunyuan-lite", "disconnected", 0, 80, 0),
+    ]
+    for mid, mname, mprovider, mmodel, mstatus, mresp, mweight, mauto in extra_models:
+        existing = (await db.execute(select(ModelConfig).where(ModelConfig.id == mid))).scalar_one_or_none()
+        if not existing:
+            db.add(ModelConfig(
+                id=mid, name=mname, provider=mprovider, model_name=mmodel,
+                api_endpoint="https://api.example.com/v1/chat/completions",
+                api_key="sk-seed-demo-****", status=mstatus, is_default=0,
+                supports_vision=1 if mprovider in ("qwen", "glm") else 0,
+                supports_audio=1 if mprovider == "hunyuan" else 0,
+                applicable_scenarios=json.dumps(["反诈劝阻", "知识问答", "风险研判"]),
+                created_at=now(), updated_at=now(),
+                response_time=mresp, weight=mweight, auto_adjust=mauto,
+            ))
+    await db.flush()
+
+    # ============ 2. Prompt 模板 ============
+    if not has_prompts:
+        prompt_templates = [
+            ("pt_anti_fraud", "反诈劝阻话术", "反诈劝阻",
+             "你是一个专业、温暖、坚决的反诈劝阻助手。你的任务是识别对话中的诈骗特征，用亲切但坚定的语气劝阻用户。",
+             0.6, 2048),
+            ("pt_knowledge", "知识问答模板", "知识问答",
+             "你是一个反诈知识专家，用通俗易懂的语言向用户解释各类诈骗手法和防范方法。回答要结构化、有案例、可操作。",
+             0.5, 3072),
+            ("pt_risk", "风险研判模板", "风险研判",
+             "你是一个反诈风险研判专家，分析用户输入内容判断是否存在诈骗风险，给出风险等级和建议。",
+             0.3, 1024),
+            ("pt_scenario", "情景模拟模板", "情景模拟",
+             "你是一个情景模拟主持人，带领用户进入模拟的诈骗场景，通过互动帮助用户学习识别诈骗。",
+             0.8, 2048),
+            ("pt_report", "举报处理模板", "举报处理",
+             "你是一个举报审核助手，分析举报内容判定其严重程度和处理优先级。",
+             0.3, 512),
+            ("pt_sentiment", "情感分析模板", "情感分析",
+             "你是一个情感分析专家，识别用户当前的情绪状态并提供相应的安抚或鼓励建议。",
+             0.4, 1024),
+        ]
+        for pt_id, pt_name, pt_scenario, pt_prompt, pt_temp, pt_tokens in prompt_templates:
+            existing = (await db.execute(select(PromptTemplate).where(PromptTemplate.id == pt_id))).scalar_one_or_none()
+            if not existing:
+                db.add(PromptTemplate(
+                    id=pt_id, name=pt_name, scenario=pt_scenario, description=pt_scenario,
+                    system_prompt=pt_prompt, temperature=pt_temp, max_tokens=pt_tokens,
+                    status="active", use_count=0, created_at=now(), updated_at=now(),
+                ))
+        await db.flush()
+
+    # ============ 3. ModelCallLog：今日 + 本月历史记录 ============
+    if not has_today_calls:
+        model_ids = ["model_seed_ref", "model_qwen", "model_glm", "model_deepseek"]
+        model_names = ["GPT-4o-mini", "Qwen-Turbo", "GLM-4", "DeepSeek-V3"]
+        pt_ids = ["pt_anti_fraud", "pt_knowledge", "pt_risk", "pt_scenario", "pt_report", "pt_sentiment"]
+        scenarios = ["反诈劝阻", "知识问答", "风险研判", "情景模拟", "举报处理", "情感分析"]
+
+        # -- 今日记录 (June 15, 0:00 - 当前) --
+        today_hour = base_time.hour
+        today_minute = base_time.minute
+        total_minutes_today = today_hour * 60 + today_minute
+        call_count_today = max(60, total_minutes_today * 2)  # 约每分钟2条
+
+        for i in range(call_count_today):
+            mins_ago = random.randint(0, max(1, total_minutes_today))
+            call_time = base_time - timedelta(minutes=mins_ago)
+            m_idx = random.choices([0, 1, 2, 3], weights=[40, 30, 20, 10])[0]
+            pt_idx = random.choices([0, 1, 2, 3, 4, 5], weights=[40, 25, 15, 10, 5, 5])[0]
+
+            # 响应时间：正态分布偏向 ~350ms，少量超时
+            base_latency = random.gauss(350, 150)
+            resp_time = max(80, min(2500, int(base_latency)))
+
+            # Token 用量
+            tokens = random.randint(80, 2500)
+
+            # 成功率 ~94%
+            success = 1 if random.random() < 0.94 else 0
+            err_msg = ""
+            if not success:
+                err_msg = random.choice(["timeout", "rate_limit_exceeded", "model_overloaded", ""])
+
+            # 输入/输出预览
+            input_texts = [
+                "我收到一条短信让我点击链接领取奖品", "有人加我微信说要带我投资赚钱",
+                "接到电话说我快递丢失要赔我钱", "朋友推荐了一个刷单平台",
+                "请问刷单返利是什么", "如何识别冒充公检法诈骗",
+                "分析这段对话的风险", "帮我模拟一个投资诈骗场景",
+                "举报：有人冒充客服诈骗", ""
+            ]
+            output_texts = [
+                "这是典型的诈骗手法！请勿点击陌生链接，任何要求先付款的'兼职'都是骗局。",
+                "高度警惕！对方可能在实施'杀猪盘'诈骗，不要向陌生人转账。",
+                "快递理赔诈骗高发！请通过官方渠道核实，不要提供银行卡信息。",
+                "刷单行为违法且99%是诈骗，前期小额返利只为骗取信任。",
+                "刷单返利诈骗是最常见的网络诈骗类型，骗子以高额佣金为诱饵...",
+                "冒充公检法的核心特征是：1)电话办案 2)要求保密 3)转账到'安全账户'...",
+                "该对话涉及'安全账户'关键词，风险等级：极高危。建议立即劝阻。",
+                "场景开始：你收到一条来自'投资导师'的私信...",
+                "举报已收到，内容涉及冒充客服诈骗，已自动加入审核队列。",
+                ""
+            ]
+            inp = random.choice(input_texts)
+            out = random.choice(output_texts)
+
+            db.add(ModelCallLog(
+                id=gen_id(),
+                model_id=model_ids[m_idx], model_name=model_names[m_idx],
+                prompt_template_id=pt_ids[pt_idx], scenario=scenarios[pt_idx],
+                input_preview=inp[:300], output_preview=out[:300],
+                tokens_used=tokens, response_time=resp_time,
+                success=success, error_message=err_msg,
+                created_at=call_time.strftime("%Y-%m-%d %H:%M:%S"),
+            ))
+
+        # -- 本月历史记录 (June 1-14) --
+        for day in range(1, 15):
+            day_calls = random.randint(40, 80)  # 每天 40-80 条
+            for _ in range(day_calls):
+                hour = random.randint(0, 23)
+                minute = random.randint(0, 59)
+                second = random.randint(0, 59)
+                call_time = base_time.replace(day=day, hour=hour, minute=minute, second=second)
+                m_idx = random.choices([0, 1, 2, 3], weights=[40, 30, 20, 10])[0]
+                pt_idx = random.choices([0, 1, 2, 3, 4, 5], weights=[40, 25, 15, 10, 5, 5])[0]
+                base_latency = random.gauss(380, 160)
+                resp_time = max(80, min(3000, int(base_latency)))
+                tokens = random.randint(60, 2400)
+                success = 1 if random.random() < 0.93 else 0
+                err_msg = "" if success else random.choice(["timeout", "rate_limit_exceeded", ""])
+                inp = random.choice(input_texts)
+                out = random.choice(output_texts)
+
+                db.add(ModelCallLog(
+                    id=gen_id(),
+                    model_id=model_ids[m_idx], model_name=model_names[m_idx],
+                    prompt_template_id=pt_ids[pt_idx], scenario=scenarios[pt_idx],
+                    input_preview=inp[:300], output_preview=out[:300],
+                    tokens_used=tokens, response_time=resp_time,
+                    success=success, error_message=err_msg,
+                    created_at=call_time.strftime("%Y-%m-%d %H:%M:%S"),
+                ))
+        await db.flush()
+
+    # ============ 4. ChatSession + ChatMessage ============
+    if not has_sessions:
+        admin_user = (await db.execute(select(User).where(User.username == "admin"))).scalar_one_or_none()
+        test_user = (await db.execute(select(User).where(User.username == "test"))).scalar_one_or_none()
+
+        active_sessions_data = [
+            # (user, risk_level, message_count, last_message_preview, started_hours_ago)
+            (admin_user, "low", 8, "好的，我明白了，以后遇到这种链接我不会点了", 0.2),
+            (admin_user, "medium", 12, "对方让我下载一个APP投资...", 0.5),
+            (test_user, "low", 5, "谢谢提醒，我会注意的", 0.3),
+            (test_user, "high", 15, "他说他是公安局的，要我转账到安全账户", 1.0),
+            (test_user, "none", 3, "你好", 0.1),
+            (admin_user, "low", 6, "请问校园贷有哪些特征", 0.8),
+            (test_user, "medium", 10, "我朋友被骗了3万块刷单", 1.5),
+            (admin_user, "none", 4, "帮我查一下最近的诈骗案例", 0.4),
+            (test_user, "low", 7, "这个短信是不是诈骗", 1.2),
+            (admin_user, "medium", 9, "网恋对象一直找我要钱", 2.0),
+            (test_user, "high", 14, "有人冒充卫健委让我下载APP", 0.6),
+            (admin_user, "low", 5, "NFT投资靠谱吗", 1.8),
+        ]
+
+        for user, risk, msg_count, last_msg, hours_ago in active_sessions_data:
+            started = base_time - timedelta(hours=hours_ago)
+            session = ChatSession(
+                id=gen_id(),
+                user_id=user.id,
+                started_at=started.strftime("%Y-%m-%d %H:%M:%S"),
+                ended_at="",
+                risk_level=risk,
+                message_count=msg_count,
+                last_message=last_msg[:200],
+                status="active",
+            )
+            db.add(session)
+            await db.flush()
+
+            # 为每个活跃会话生成消息
+            user_msgs = [
+                "你好，我有个问题想咨询", "最近收到很多奇怪的短信", "有人加我微信说可以赚钱",
+                "这个链接安全吗", "我该怎么做", "谢谢你的建议", "好的我明白了",
+                "那这种情况怎么处理", "他说明天还要联系我", "我不敢告诉家里人",
+            ]
+            bot_msgs = [
+                "你好！我是反诈助手，有什么可以帮你的？", "请详细描述一下短信内容",
+                "高度警惕！这很可能是诈骗", "请勿点击任何陌生链接",
+                "遇到这种情况请先核实对方身份", "建议您拨打96110反诈热线咨询",
+                "不客气，保护您的财产安全是我们的责任", "建议您立即拉黑并举报该账号",
+                "不要慌张，我们可以一起分析", "建议和家人商量，不要独自做决定",
+            ]
+
+            for j in range(msg_count):
+                is_user = j % 2 == 0  # 交替 user/bot
+                role = "user" if is_user else "bot"
+                rl = risk if is_user else "none"
+                msg_time = started + timedelta(minutes=j * random.randint(1, 5))
+                text = random.choice(user_msgs if is_user else bot_msgs)
+
+                detected = ""
+                if not is_user and risk in ("medium", "high"):
+                    detected = random.choice(["impersonation", "fake_investment", "brushing", "campus_loan"])
+
+                db.add(ChatMessage(
+                    id=gen_id(),
+                    session_id=session.id,
+                    role=role,
+                    type="text",
+                    text=text,
+                    risk_level=rl,
+                    detected_fraud_type=detected,
+                    created_at=msg_time.strftime("%Y-%m-%d %H:%M:%S"),
+                ))
+
+        # 已结束的会话
+        ended_sessions = [
+            (admin_user, "low", 20, "low", 2.5),
+            (test_user, "high", 25, "high", 3.0),
+            (test_user, "medium", 16, "medium", 4.0),
+        ]
+        for user, last_risk, msg_count, final_risk, hours_ago in ended_sessions:
+            started = base_time - timedelta(hours=hours_ago + 1)
+            ended = base_time - timedelta(hours=hours_ago)
+            session = ChatSession(
+                id=gen_id(),
+                user_id=user.id,
+                started_at=started.strftime("%Y-%m-%d %H:%M:%S"),
+                ended_at=ended.strftime("%Y-%m-%d %H:%M:%S"),
+                risk_level=final_risk,
+                message_count=msg_count,
+                last_message="感谢你的帮助，我已经报警了",
+                status="ended",
+            )
+            db.add(session)
+            await db.flush()
+
+            for j in range(msg_count):
+                is_user = j % 2 == 0
+                role = "user" if is_user else "bot"
+                msg_time = started + timedelta(minutes=j * random.randint(1, 4))
+                text = random.choice(user_msgs if is_user else bot_msgs)
+                db.add(ChatMessage(
+                    id=gen_id(),
+                    session_id=session.id,
+                    role=role,
+                    type="text",
+                    text=text,
+                    risk_level=final_risk if is_user else "none",
+                    created_at=msg_time.strftime("%Y-%m-%d %H:%M:%S"),
+                ))
+        await db.flush()
+
+
+    # ============ 5. KnowledgeArticle ============
+    if not has_articles:
+        articles = [
+            ("如何识别刷单返利诈骗", "brushing", "prevention",
+             "刷单返利是当前最高发的电信网络诈骗类型之一。诈骗分子通常以招聘兼职刷单员为名，通过社交平台发布广告...\n\n## 常见套路\n1. 小额返利建立信任\n2. 逐步加大任务金额\n3. 以'连单''系统故障'为由拒绝返款\n\n## 如何防范\n- 任何要求先垫付资金的兼职都是诈骗\n- 不要相信'轻松日入百元'的宣传\n- 遇到可疑情况立即拨打96110",
+             base_time - timedelta(hours=2)),
+            ("冒充公检法诈骗全解析", "impersonation", "prevention",
+             "冒充公检法诈骗是危害最大的诈骗类型之一，骗子利用受害者对司法机关的敬畏和恐慌心理实施诈骗...\n\n## 关键特征\n1. 自称公安/检察院/法院工作人员\n2. 声称受害者涉及洗钱等重大案件\n3. 要求转账到'安全账户'\n\n## 防范要点\n公检法机关绝不会通过电话办案，更不会要求转账。",
+             base_time - timedelta(days=1)),
+            ("大学生如何防范校园贷陷阱", "campus_loan", "tips",
+             "校园贷专门针对在校大学生，以'无抵押、低利息、秒放款'为诱饵...\n\n## 警示信号\n- 宣传'无需征信''学生专属'\n- 合同中隐藏高利率条款\n- 以贷还贷形成债务螺旋\n\n## 正确做法\n有资金需求应优先联系家人或学校的资助中心。",
+             base_time - timedelta(days=2)),
+            ("网络交友防骗指南", "romance_scam", "tips",
+             "网恋交友诈骗（俗称'杀猪盘'）通过长期情感投入骗取受害者信任后实施诈骗...\n\n## 识别要点\n1. 主动搭讪，展示'成功人设'\n2. 快速表白，回避视频见面\n3. 引导投资或借钱\n\n## 防范建议\n网络交友要核实对方身份，不向陌生人转账。",
+             base_time - timedelta(hours=6)),
+            ("《反电信网络诈骗法》要点解读", "telecom", "law",
+             "《中华人民共和国反电信网络诈骗法》于2022年12月1日正式施行，为反诈工作提供了强有力的法律武器...\n\n## 主要内容\n- 明确电信、金融、互联网等行业的主体责任\n- 建立预警劝阻、紧急止付等制度\n- 加大惩处力度",
+             base_time - timedelta(days=3)),
+            ("虚假投资理财诈骗案例警示", "fake_investment", "case",
+             "2025年，某市居民王先生通过社交软件认识了一位自称'金融分析师'的网友...\n\n## 案件经过\n对方以'内部消息'为名诱导王先生下载虚假投资APP，前期小额盈利后诱导其投入78万元...\n\n## 教训\n任何承诺'稳赚不赔'的投资都是骗局。",
+             base_time - timedelta(hours=12)),
+            ("游戏交易中的常见骗局", "game_trading", "prevention",
+             "游戏账号和装备交易是诈骗高发领域，常见手法包括低价诱导、虚假交易平台、账号找回等...\n\n## 常见骗术\n1. 远低于市价的'捡漏'价\n2. 要求私下转账，不走平台担保\n3. 交易后通过申诉找回账号\n\n## 安全交易指南\n只在官方或有信誉的第三方平台交易。",
+             base_time - timedelta(days=1, hours=5)),
+        ]
+        for title, fraud_id, cat, content, upd_time in articles:
+            db.add(KnowledgeArticle(
+                id=gen_id(),
+                title=title, fraud_type_id=fraud_id, content=content,
+                category=cat, status="published",
+                view_count=random.randint(200, 5000),
+                created_at=(upd_time - timedelta(days=random.randint(5, 30))).strftime("%Y-%m-%d %H:%M:%S"),
+                updated_at=upd_time.strftime("%Y-%m-%d %H:%M:%S"),
+            ))
+        await db.flush()
+
+    # ============ 6. 系统设置：AI Token 月度配额 ============
+    existing_limit = (await db.execute(
+        select(SystemSetting).where(SystemSetting.key == "ai_token_monthly_limit")
+    )).scalar_one_or_none()
+    if not existing_limit:
+        db.add(SystemSetting(
+            key="ai_token_monthly_limit", value="5000000",
+            description="AI Token 月度使用上限", category="AI配置",
+            updated_at=now(),
+        ))
+
+    print(f"[seed] AI 引擎数据已就绪")
 
 
 async def seed_all():
@@ -20,7 +795,41 @@ async def seed_all():
         # 检查是否已初始化
         result = await db.execute(select(User).where(User.username == "admin"))
         if result.scalar_one_or_none():
-            print("[seed] 数据库已有数据，跳过初始化")
+            # 数据库已有数据，但检查是否有缺失的徽章（增量更新）
+            from models.user import Badge
+            badge_result = await db.execute(select(Badge))
+            existing_badge_ids = {b.id for b in badge_result.scalars()}
+            missing_badges = [
+                ("points_2000", "钻石守护", "💎", "累计获得2000积分", "累计获得2000积分", 9),
+                ("streak_30", "全勤标兵", "🎖️", "连续30天登录学习", "连续登录30天", 10),
+                ("streak_100", "百日坚持", "🔥", "连续100天登录学习", "连续登录100天", 11),
+                ("leaderboard_top10", "反诈之王", "👑", "排行榜进入前10名", "进入积分排行榜前10名", 12),
+                ("invite_5", "防诈使者", "🤝", "成功邀请5位好友", "成功邀请5位好友", 13),
+                ("invite_20", "反诈传播大使", "📢", "成功邀请20位好友", "成功邀请20位好友", 14),
+            ]
+            added = 0
+            for bid, bname, bemoji, bdesc, bcondition, border in missing_badges:
+                if bid not in existing_badge_ids:
+                    db.add(Badge(id=bid, name=bname, emoji=bemoji, description=bdesc,
+                                 condition_type=bid, condition_value=bcondition, sort_order=border))
+                    added += 1
+            if added > 0:
+                await db.commit()
+                print(f"[seed] 增量添加了 {added} 个新徽章")
+            # 检查操作日志是否为空，如为空则补充种子日志
+            log_result = await db.execute(select(OperationLog).limit(1))
+            if not log_result.scalar_one_or_none():
+                # 重新查询管理员（原 result 可能在 commit 后已关闭）
+                admin_result = await db.execute(select(User).where(User.username == "admin"))
+                admin_user = admin_result.scalar_one_or_none()
+                await _seed_operation_logs(db, admin_user)
+                await db.commit()
+                print("[seed] 操作日志已补充")
+            else:
+                print("[seed] 数据库已有数据，所有徽章已是最新")
+            # 增量补充 AI 引擎数据（幂等）
+            await _seed_ai_engine_data(db)
+            await db.commit()
             return
 
         print("[seed] 正在初始化数据库...")
@@ -46,18 +855,24 @@ async def seed_all():
 
         # ============ 徽章 ============
         badges_data = [
-            ("first_chat", "初识守护", "🌱", "首次使用反诈助手", 1),
-            ("first_scenario", "勇闯难关", "⚔️", "完成第一个情景模拟", 2),
-            ("all_scenarios", "反诈达人", "🏆", "完成所有情景模拟", 3),
-            ("first_report", "举报先锋", "🚩", "首次举报可疑内容", 4),
-            ("knowledge_explorer", "知识探索者", "📚", "浏览5种以上诈骗类型", 5),
-            ("points_100", "积分新星", "⭐", "累计获得100积分", 6),
-            ("points_500", "反诈卫士", "🛡️", "累计获得500积分", 7),
-            ("points_1000", "守护英雄", "🦸", "累计获得1000积分", 8),
+            ("first_chat", "初识守护", "🌱", "首次使用反诈助手", "首次对话", 1),
+            ("first_scenario", "勇闯难关", "⚔️", "完成第一个情景模拟", "通过任意一个情景模拟关卡", 2),
+            ("all_scenarios", "反诈达人", "🏆", "完成所有情景模拟", "通过全部情景模拟关卡", 3),
+            ("first_report", "举报先锋", "🚩", "首次举报可疑内容", "提交一次举报", 4),
+            ("knowledge_explorer", "知识探索者", "📚", "浏览5种以上诈骗类型", "浏览5种以上诈骗类型的知识", 5),
+            ("points_100", "积分新星", "⭐", "累计获得100积分", "累计获得100积分", 6),
+            ("points_500", "反诈卫士", "🛡️", "累计获得500积分", "累计获得500积分", 7),
+            ("points_1000", "守护英雄", "🦸", "累计获得1000积分", "累计获得1000积分", 8),
+            ("points_2000", "钻石守护", "💎", "累计获得2000积分", "累计获得2000积分", 9),
+            ("streak_30", "全勤标兵", "🎖️", "连续30天登录学习", "连续登录30天", 10),
+            ("streak_100", "百日坚持", "🔥", "连续100天登录学习", "连续登录100天", 11),
+            ("leaderboard_top10", "反诈之王", "👑", "排行榜进入前10名", "进入积分排行榜前10名", 12),
+            ("invite_5", "防诈使者", "🤝", "成功邀请5位好友", "成功邀请5位好友", 13),
+            ("invite_20", "反诈传播大使", "📢", "成功邀请20位好友", "成功邀请20位好友", 14),
         ]
-        for bid, bname, bemoji, bdesc, border in badges_data:
+        for bid, bname, bemoji, bdesc, bcondition, border in badges_data:
             db.add(Badge(id=bid, name=bname, emoji=bemoji, description=bdesc,
-                         condition_type=bid, sort_order=border))
+                         condition_type=bid, condition_value=bcondition, sort_order=border))
 
         # ============ 欺诈类型 ============
         fraud_types_data = [
@@ -401,6 +1216,7 @@ async def seed_all():
             ("points_per_chat", "5", "每次对话奖励积分", "积分规则"),
             ("points_per_scenario", "50", "完成情景模拟奖励积分", "积分规则"),
             ("points_per_report", "20", "有效举报奖励积分", "积分规则"),
+            ("points_per_invite", "30", "邀请好友双方各得积分", "积分规则"),
             ("session_timeout", "30", "会话超时时间(分钟)", "安全设置"),
             ("maintain_mode", "false", "维护模式", "系统状态"),
         ]
@@ -427,7 +1243,8 @@ async def seed_all():
             ("积分类型", "获得", "earn", "通过任务获得积分", "", 1),
             ("积分类型", "奖励", "bonus", "活动奖励积分", "", 2),
             ("积分类型", "消费", "spend", "积分商城消费", "", 3),
-            ("积分类型", "扣除", "penalty", "违规扣除积分", "", 4),
+            ("积分类型", "邀请奖励", "invite", "邀请好友获得积分", "", 4),
+            ("积分类型", "扣除", "penalty", "违规扣除积分", "", 5),
         ]
         for cat, label, val, desc, color, order in dict_data:
             db.add(DictItem(category=cat, label=label, value=val, description=desc, color=color, sort_order=order))
@@ -460,6 +1277,40 @@ async def seed_all():
         db.add(Blacklist(type="phone", value="13800138001", reason="被举报为诈骗电话",
                          source="用户举报", status="active", created_at=now()))
 
+        # ============ 校园排行榜 ============
+        campus_data = [
+            ("北京大学", "北京大学反诈先锋队", "#4F6EF7"),
+            ("清华大学", "清华大学安全卫士团", "#f59e0b"),
+            ("浙江大学", "浙江大学防诈联盟", "#10b981"),
+            ("复旦大学", "复旦大学智慧防护队", "#ef4444"),
+            ("上海交通大学", "上海交大反诈志愿团", "#8b5cf6"),
+        ]
+        campus_map = {}
+        for cname, cdesc, ccolor in campus_data:
+            c = Campus(
+                name=cname,
+                description=cdesc,
+                cover_color=ccolor,
+                created_by="admin",
+                member_count=0,
+                status="active",
+                created_at=now(),
+            )
+            db.add(c)
+            campus_map[cname] = c
+        await db.flush()
+
+        # 让测试用户加入北京大学
+        if "北京大学" in campus_map:
+            beida = campus_map["北京大学"]
+            beida.member_count = 1
+            db.add(CampusMember(
+                campus_id=beida.id,
+                user_id=test_user.id,
+                joined_at=now(),
+            ))
+
+
         # ============ 欢迎通知 ============
         db.add(Notification(id="welcome1", user_id="all", title="欢迎使用智盾反诈",
                 content="智能反诈助手为你保驾护航，有任何疑问可以随时与AI助手对话",
@@ -471,6 +1322,32 @@ async def seed_all():
                 content="如遇可疑情况，请立即拨打96110反诈热线",
                 type="alert", source="risk", link="", read=0, created_at=now()))
 
+        # ============ 积分商城奖品 ============
+        prizes_data = [
+            ("反诈知识手册", "精选反诈知识要点合集，覆盖7大常见诈骗类型，随身携带随时查阅", "📖", 100, 200, "physical", 1),
+            ("反诈卫士勋章(实物)", "限量版金属徽章，精美设计展现你的反诈精神", "🎖️", 200, 100, "physical", 2),
+            ("定制手机壳", "专属反诈主题定制手机壳，醒目提醒远离诈骗", "📱", 300, 150, "physical", 3),
+            ("话费充值10元", "10元话费直充，立即到账", "💳", 150, 500, "voucher", 4),
+            ("视频会员月卡", "主流视频平台会员月卡一张", "🎬", 250, 200, "voucher", 5),
+            ("智能语音助手额度包", "额外获得50条智能语音识别额度", "🎤", 80, 999, "virtual", 6),
+            ("AI图片检测额度包", "额外获得30次AI图片风险检测次数", "🔍", 120, 999, "virtual", 7),
+            ("防诈纪念T恤", "限量款防诈主题纪念T恤，让反诈更时尚", "👕", 400, 80, "physical", 8),
+        ]
+        for pname, pdesc, pemoji, ppoints, pstock, pcat, porder in prizes_data:
+            db.add(Prize(
+                id=f"prize_{pname}",
+                name=pname, description=pdesc, emoji=pemoji,
+                points_required=ppoints, stock=pstock,
+                category=pcat, sort_order=porder,
+                created_at=now(), updated_at=now(),
+            ))
+
+        # ============ 自我学习数据 ============
+        await _seed_self_learn_data(db)
+        # ============ 操作日志种子数据 ============
+        await _seed_operation_logs(db, admin)
+        # ============ AI 引擎实时数据 ============
+        await _seed_ai_engine_data(db)
         await db.commit()
         print("[seed] 数据库初始化完成！")
 

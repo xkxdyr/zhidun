@@ -20,6 +20,7 @@ class RegisterRequest(BaseModel):
     username: str = Field(min_length=3, max_length=50)
     password: str = Field(min_length=6)
     nickname: str = ""
+    ref_code: str = ""  # 邀请码
 
 
 class GuestRegisterRequest(BaseModel):
@@ -42,10 +43,16 @@ class UserInfo(BaseModel):
     status: str
     points: int
     level: int
+    has_password: bool = False
+    streak_days: int = 0
+    phone: str = ""
+    email: str = ""
     completed_scenarios: list[str] = []
     reported_items: int = 0
     chat_messages_count: int = 0
     knowledge_viewed: list[str] = []
+    ref_code: str = ""
+    invite_count: int = 0
     badges: list[dict] = []
     created_at: str = ""
     last_login_at: str = ""
@@ -69,6 +76,40 @@ class BadgeInfo(BaseModel):
     emoji: str
     condition_type: str
     unlocked_at: Optional[str] = None
+
+
+class BadgeDefinitionInfo(BaseModel):
+    id: str
+    name: str
+    description: str
+    emoji: str
+    condition_type: str
+    condition_value: str
+    sort_order: int
+
+
+class BadgeDefinitionCreate(BaseModel):
+    id: str = Field(min_length=1, max_length=32)
+    name: str
+    emoji: str = ""
+    description: str = ""
+    condition_type: str
+    condition_value: str = ""
+    sort_order: int = 0
+
+
+class BadgeDefinitionUpdate(BaseModel):
+    name: Optional[str] = None
+    emoji: Optional[str] = None
+    description: Optional[str] = None
+    condition_type: Optional[str] = None
+    condition_value: Optional[str] = None
+    sort_order: Optional[int] = None
+
+
+class AwardBadgeRequest(BaseModel):
+    user_id: str
+    badge_id: str
 
 
 class UserBadgeResponse(BaseModel):
@@ -215,6 +256,13 @@ class ChatResponseData(BaseModel):
     badge_unlocked: Optional[dict] = None
 
 
+class ChatUploadResponse(BaseModel):
+    url: str
+    filename: str
+    file_type: str
+    size: int
+
+
 # ============ Risk Detection ============
 class RiskDetectionInfo(BaseModel):
     id: str
@@ -285,6 +333,40 @@ class LeaderboardEntryInfo(BaseModel):
     reports: int
 
 
+# ============ Campus ============
+class CampusCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    description: str = ""
+    cover_color: str = "#4F6EF7"
+
+
+class CampusUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    cover_color: Optional[str] = None
+    status: Optional[str] = None
+
+
+class CampusInfo(BaseModel):
+    id: str
+    name: str
+    description: str
+    cover_color: str
+    created_by: str
+    member_count: int
+    status: str
+    created_at: str
+
+
+class CampusMemberInfo(BaseModel):
+    id: str
+    campus_id: str
+    campus_name: str
+    user_id: str
+    username: str
+    joined_at: str
+
+
 # ============ Dashboard ============
 class TrendDataInfo(BaseModel):
     date: str
@@ -340,6 +422,24 @@ class SystemSettingUpdate(BaseModel):
 
 
 # ============ Dict ============
+class DictItemCreate(BaseModel):
+    category: str
+    label: str
+    value: str
+    description: str = ""
+    color: str = ""
+    sort_order: int = 0
+
+
+class DictItemUpdate(BaseModel):
+    category: str | None = None
+    label: str | None = None
+    value: str | None = None
+    description: str | None = None
+    color: str | None = None
+    sort_order: int | None = None
+
+
 class DictItemInfo(BaseModel):
     id: str
     category: str
@@ -412,6 +512,65 @@ class PromptTemplateInfo(BaseModel):
     use_count: int
     created_at: str
     updated_at: str
+
+
+# ============ Shop / 积分商城 ============
+class PrizeInfo(BaseModel):
+    id: str
+    name: str
+    description: str
+    emoji: str
+    image: str
+    points_required: int
+    stock: int
+    exchanged_count: int
+    category: str
+    status: str
+    sort_order: int
+    created_at: str
+    updated_at: str
+
+
+class ExchangeRecordInfo(BaseModel):
+    id: str
+    user_id: str
+    username: str = ""
+    prize_id: str
+    prize_name: str
+    prize_emoji: str
+    points_spent: int
+    status: str
+    created_at: str
+    processed_at: str
+
+
+class ExchangeRequest(BaseModel):
+    prize_id: str
+
+
+# ============ Invite ============
+class InviteInfo(BaseModel):
+    ref_code: str
+    invite_count: int
+    invite_url: str = ""
+    total_points_earned: int = 0
+
+
+class InviteStatsResponse(BaseModel):
+    invite_count: int
+    total_points_earned: int
+    invited_users: list[dict] = []
+
+
+class RedeemInviteRequest(BaseModel):
+    ref_code: str
+
+
+# ============ Self-Learning batch review ============
+class BatchReviewRequest(BaseModel):
+    review_ids: list[str]
+    status: str  # "approved" / "rejected"
+    review_comment: str = ""
 
 
 # ============ Generic response ============

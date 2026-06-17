@@ -15,9 +15,10 @@ import {
 } from 'lucide-react';
 import type { ModelConfig, PromptTemplate, ModelCallLog } from '../mock/types';
 import {
-  getModelConfigs, createModelConfig, updateModelConfig, testModelConnection, disconnectModelConfig, testModelConfigConnection, getModelCallLogs,
+  getModelConfigs, createModelConfig, updateModelConfig, testModelConnection, disconnectModelConfig,
+  testModelConfigConnection, getModelCallLogs,
   getPromptTemplates, createPromptTemplate, updatePromptTemplate, deletePromptTemplate, generatePromptTemplate, initializePromptTemplates,
-  getModelCallStats,
+  getModelCallStats, deleteModelConfig,
 } from '../mock/api';
 import type { ModelCallStats } from '../mock/api';
 
@@ -87,6 +88,9 @@ export default function ModelConfigPage() {
   const [formWeight, setFormWeight] = useState(100);
   const [formAutoAdjust, setFormAutoAdjust] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
   const [testResult, setTestResult] = useState<{ status: string; message: string; responseTime?: number } | null>(null);
 
@@ -237,6 +241,23 @@ export default function ModelConfigPage() {
   const handleDisconnect = async (id: string) => {
     await disconnectModelConfig(id);
     setConfigs(prev => prev.map(c => c.id === id ? { ...c, status: 'disconnected' as ModelConfig['status'], responseTime: 0 } : c));
+  };
+
+  const handlePromptDelete = (id: string) => {
+    setDeletingId(id);
+    setDeleteConfirmOpen(true);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deletingId) return;
+    setDeleting(true);
+    const success = await deleteModelConfig(deletingId);
+    if (success) {
+      setConfigs(prev => prev.filter(c => c.id !== deletingId));
+    }
+    setDeleting(false);
+    setDeleteConfirmOpen(false);
+    setDeletingId(null);
   };
 
   // 模板表单重置
@@ -465,6 +486,11 @@ export default function ModelConfigPage() {
                         <Edit size={14} />
                       </IconButton>
                     </Tooltip>
+                    <Tooltip title="删除">
+                      <IconButton size="small" color="error" onClick={() => handlePromptDelete(cfg.id)}>
+                        <Trash2 size={14} />
+                      </IconButton>
+                    </Tooltip>
                   </Stack>
                 </TableCell>
               </TableRow>
@@ -622,6 +648,27 @@ export default function ModelConfigPage() {
           <Button onClick={() => setDialogOpen(false)}>取消</Button>
           <Button variant="contained" onClick={handleSaveConfig} disabled={saving || !formName.trim()}>
             {saving ? '保存中...' : '保存'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Delete Confirm Dialog */}
+      <Dialog open={deleteConfirmOpen} onClose={() => setDeleteConfirmOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle>
+          <Stack direction="row" spacing={1} alignItems="center">
+            <AlertTriangle size={18} color="#ef4444" />
+            <span>确认删除</span>
+          </Stack>
+        </DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary">
+            确定要删除该模型配置吗？此操作不可撤销，删除后该模型的调用日志将保留但无法再使用该模型。
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteConfirmOpen(false)} disabled={deleting}>取消</Button>
+          <Button variant="contained" color="error" onClick={handleConfirmDelete} disabled={deleting}>
+            {deleting ? '删除中...' : '确认删除'}
           </Button>
         </DialogActions>
       </Dialog>

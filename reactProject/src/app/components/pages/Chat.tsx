@@ -24,6 +24,11 @@ interface Message {
     showEmergency?: boolean;
     quickReplies?: string[];
     aiEnhanced?: boolean;
+    sentiment?: {
+      label: string;
+      confidence: number;
+      advice: string;
+    };
   };
   timestamp: Date;
   imageUrl?: string;
@@ -852,6 +857,7 @@ export default function Chat() {
                 showEmergency: doneResult.show_emergency || false,
                 quickReplies: doneResult.quick_replies,
                 aiEnhanced: doneResult.ai_enhanced ?? true,
+                sentiment: doneResult.sentiment || undefined,
               },
             };
           }));
@@ -892,6 +898,7 @@ export default function Chat() {
         showEmergency: result.message.show_emergency,
         quickReplies: result.message.quick_replies,
         aiEnhanced: result.message.ai_enhanced || false,
+        sentiment: result.message.sentiment || undefined,
       } : {
         text: '抱歉，当前无法连接到服务器。请检查网络后重试。',
         riskLevel: 'none',
@@ -908,6 +915,14 @@ export default function Chat() {
   }, [state.userId, refreshProfile, useAI]);
 
   const handleSend = () => sendMessage(input);
+
+  const stopStreaming = () => {
+    if (streamAbortRef.current) {
+      streamAbortRef.current.abort();
+      streamAbortRef.current = null;
+    }
+    setStreamingMsgId(null);
+  };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -943,7 +958,7 @@ export default function Chat() {
 
   return (
     <>
-      <style>{`@keyframes typing-bounce{0%,60%,100%{opacity:0.2;transform:scale(0.7)}30%{opacity:1;transform:scale(1)}}`}</style>
+      <style>{`@keyframes typing-bounce{0%,60%,100%{opacity:0.2;transform:scale(0.7)}30%{opacity:1;transform:scale(1)}}@keyframes stop-pulse{0%,100%{box-shadow:0 0 0 0 rgba(239,68,68,0.4)}50%{box-shadow:0 0 0 6px rgba(239,68,68,0)}}`}</style>
       <div className="h-full flex flex-col" style={{ background: 'var(--background)' }}>
       {/* Header */}
       <div
@@ -1153,6 +1168,41 @@ export default function Chat() {
                         className="msg-content"
                         dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.response?.text || msg.text) }}
                       />
+                    )}
+
+                    {/* 情绪分析提示 */}
+                    {msg.role === 'bot' && msg.response?.sentiment &&
+                      msg.response.sentiment.label !== 'neutral' && msg.response.sentiment.advice && (
+                      (() => {
+                        const s = msg.response.sentiment!;
+                        const sentimentMeta: Record<string, { emoji: string; label: string; color: string; bg: string }> = {
+                          anxious: { emoji: '😰', label: '焦虑', color: '#f59e0b', bg: 'rgba(245,158,11,0.1)' },
+                          angry: { emoji: '😠', label: '愤怒', color: '#dc2626', bg: 'rgba(220,38,38,0.1)' },
+                          confused: { emoji: '🤔', label: '困惑', color: '#8b5cf6', bg: 'rgba(139,92,246,0.1)' },
+                          negative: { emoji: '😟', label: '消极', color: '#ef4444', bg: 'rgba(239,68,68,0.1)' },
+                          positive: { emoji: '😊', label: '积极', color: '#10b981', bg: 'rgba(16,185,129,0.1)' },
+                        };
+                        const meta = sentimentMeta[s.label] || { emoji: '💬', label: s.label, color: '#6b7280', bg: 'rgba(107,114,128,0.1)' };
+                        return (
+                          <div className="mt-3 p-2.5 rounded-lg flex gap-2 items-start"
+                            style={{ background: meta.bg, border: `1px solid ${meta.color}33` }}>
+                            <span style={{ fontSize: 16, lineHeight: 1.2 }}>{meta.emoji}</span>
+                            <div className="flex-1">
+                              <div className="flex items-center gap-1.5 mb-0.5">
+                                <span className="text-xs font-semibold" style={{ color: meta.color }}>
+                                  情绪识别 · {meta.label}
+                                </span>
+                                <span className="text-[10px] opacity-60">
+                                  {Math.round(s.confidence * 100)}%
+                                </span>
+                              </div>
+                              <p className="text-xs leading-relaxed" style={{ color: 'var(--foreground)', opacity: 0.85 }}>
+                                {s.advice}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })()
                     )}
 
                     {/* Action buttons */}
@@ -1399,17 +1449,32 @@ export default function Chat() {
             className="flex-1 bg-transparent outline-none text-sm min-w-0"
             style={{ color: 'var(--foreground)' }}
           />
-          <button
-            onClick={handleSend}
-            disabled={!input.trim() || isTyping || isRecording}
-            className="w-8 h-8 rounded-lg flex items-center justify-center transition-all flex-shrink-0"
-            style={{
-              background: input.trim() && !isTyping && !isRecording ? 'var(--primary)' : 'var(--muted)',
-              color: input.trim() && !isTyping && !isRecording ? 'var(--primary-foreground)' : 'var(--muted-foreground)',
-            }}
-          >
-            <Send size={14} />
-          </button>
+          {streamingMsgId ? (
+            <button
+              onClick={stopStreaming}
+              className="w-8 h-8 rounded-lg flex items-center justify-center transition-all flex-shrink-0"
+              style={{
+                background: 'linear-gradient(135deg, #ef4444, #dc2626)',
+                color: '#fff',
+                animation: 'stop-pulse 1.5s ease-in-out infinite',
+              }}
+              title="停止生成"
+            >
+              <Square size={12} />
+            </button>
+          ) : (
+            <button
+              onClick={handleSend}
+              disabled={!input.trim() || isTyping || isRecording}
+              className="w-8 h-8 rounded-lg flex items-center justify-center transition-all flex-shrink-0"
+              style={{
+                background: input.trim() && !isTyping && !isRecording ? 'var(--primary)' : 'var(--muted)',
+                color: input.trim() && !isTyping && !isRecording ? 'var(--primary-foreground)' : 'var(--muted-foreground)',
+              }}
+            >
+              <Send size={14} />
+            </button>
+          )}
         </div>
         <div style={{ fontSize: '0.68rem', color: 'var(--muted-foreground)', marginTop: 6, textAlign: 'center' }}>
           支持文字、图片、语音输入。本系统基于规则引擎提供参考建议，不构成法律意见。遇到紧急情况请拨打 110 或 96110

@@ -131,9 +131,47 @@ export default function Report() {
 
   function analyzeNow() {
     if (reportType === 'url' && urlInput) {
-      setUrlResult(analyzeUrl(urlInput));
+      // 调用后端 API
+      api.post(endpoints.detect.link, { url: urlInput })
+        .then(res => {
+          const data = res.data;
+          const riskMap: Record<string, RiskResult> = {
+            critical: 'dangerous',
+            dangerous: 'dangerous',
+            high: 'dangerous',
+            medium: 'suspicious',
+            suspicious: 'suspicious',
+            low: 'safe',
+            safe: 'safe',
+          };
+          const risk = riskMap[data.risk_level] || 'suspicious';
+          const reasons = data.reasons?.join('；') || data.suggestions?.[0] || '检测完成';
+          setUrlResult({ risk, reason: reasons });
+        })
+        .catch(() => {
+          // 降级到前端本地检测
+          setUrlResult(analyzeUrl(urlInput));
+        });
     } else if (reportType === 'content' && contentInput) {
-      setContentResult(analyzeContent(contentInput));
+      // 调用后端 API
+      api.post(endpoints.detect.content, { content: contentInput })
+        .then(res => {
+          const data = res.data;
+          const riskMap: Record<string, RiskResult> = {
+            critical: 'dangerous',
+            high: 'dangerous',
+            medium: 'suspicious',
+            low: 'safe',
+            safe: 'safe',
+          };
+          const risk = riskMap[data.risk_level] || 'safe';
+          const matches = data.matched_keywords || [];
+          setContentResult({ risk, matches });
+        })
+        .catch(() => {
+          // 降级到前端本地检测
+          setContentResult(analyzeContent(contentInput));
+        });
     }
   }
 

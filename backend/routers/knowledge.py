@@ -119,6 +119,57 @@ async def get_scenarios(db: AsyncSession = Depends(get_db)):
     return ApiResponse(data=data)
 
 
+@router.get("/scenarios/{scenario_id}", response_model=ApiResponse)
+async def get_scenario_detail(
+    scenario_id: str,
+    db: AsyncSession = Depends(get_db)
+):
+    """获取单个情景模拟详情（含所有步骤和选项）"""
+    result = await db.execute(
+        select(Scenario).where(Scenario.id == scenario_id, Scenario.status == "active")
+    )
+    s = result.scalar_one_or_none()
+    if not s:
+        raise HTTPException(status_code=404, detail="情景模拟不存在或已下架")
+
+    step_result = await db.execute(
+        select(ScenarioStep)
+        .where(ScenarioStep.scenario_id == s.id)
+        .order_by(ScenarioStep.step_order)
+    )
+    steps = step_result.scalars().all()
+
+    steps_data = []
+    for st in steps:
+        choice_result = await db.execute(
+            select(ScenarioChoice).where(ScenarioChoice.step_id == st.id)
+        )
+        choices = [
+            {
+                "id": c.id, "choice_label": c.choice_label, "text": c.text,
+                "is_correct": bool(c.is_correct), "feedback": c.feedback,
+                "points": c.points,
+            }
+            for c in choice_result.scalars()
+        ]
+        steps_data.append({
+            "id": st.id, "step_order": st.step_order,
+            "narrative": st.narrative,
+            "scammer_message": st.scammer_message or "",
+            "question": st.question, "choices": choices,
+        })
+
+    data = {
+        "id": s.id, "title": s.title, "fraud_type_id": s.fraud_type_id,
+        "emoji": s.emoji, "difficulty": s.difficulty, "description": s.description,
+        "total_points": s.total_points, "estimated_minutes": s.estimated_minutes,
+        "completion_message": s.completion_message, "steps": steps_data,
+        "play_count": s.play_count, "complete_count": s.complete_count,
+        "avg_score": s.avg_score,
+    }
+    return ApiResponse(data=data)
+
+
 @router.get("/risk-rules", response_model=ApiResponse)
 async def get_risk_rules(
     status: str = Query("active"),

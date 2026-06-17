@@ -6,6 +6,7 @@ import {
   Send, ExternalLink, AlertTriangle, ShieldCheck,
   Trophy, ChevronLeft, Eye, Target, Star, Sparkles,
   Link as LinkIcon, FileWarning, TrendingUp,
+  CalendarCheck, Gift,
 } from 'lucide-react';
 import { useAppStore } from '../../store/appStore';
 import { api, endpoints } from '../../../shared/services/apiService';
@@ -74,10 +75,15 @@ type RiskLevel = 'none' | 'low' | 'medium' | 'high' | 'critical';
 
 export default function Home() {
   const navigate = useNavigate();
-  const { state, refreshProfile } = useAppStore();
+  const { state, refreshProfile, checkIn, getCheckinStatus } = useAppStore();
   const [chatInput, setChatInput] = useState('');
   const [detectInput, setDetectInput] = useState('');
   const [activeDetectTab, setActiveDetectTab] = useState('link');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [isDetecting, setIsDetecting] = useState(false);
+  const [enableSandbox, setEnableSandbox] = useState(true);
+  const [sandboxResult, setSandboxResult] = useState<any>(null);
+  const [checkingIn, setCheckingIn] = useState(false);
   const [chatMessages, setChatMessages] = useState<Array<{ role: 'bot'; text: string; risk?: RiskLevel }>>([
     { role: 'bot', text: '你好！我是**智盾反诈助手** 🤖\n\n有什么可以帮你解决的反诈问题？\n或者你可以描述遇到的可疑情况——**"该不该相信？"** **"如何识别虚假信息？"**' },
   ]);
@@ -176,6 +182,13 @@ export default function Home() {
     fetchKnowledge();
   }, [state.userId]);
 
+  // 签到：加载签到状态
+  useEffect(() => {
+    if (state.userId) {
+      getCheckinStatus();
+    }
+  }, [state.userId]);
+
   const handleChatSend = async (overrideText?: string) => {
     const text = (overrideText ?? chatInput).trim();
     if (!text) return;
@@ -200,32 +213,128 @@ export default function Home() {
   };
 
   const handleDetect = async () => {
-    if (!detectInput.trim()) return;
-    const isUrl = /^https?:\/\//i.test(detectInput);
-    const riskLevel = isUrl ? ('warning' as const) : ('safe' as const);
-    const newRecord = {
-      url: detectInput.trim(),
-      type: riskLevel === 'safe' ? '安全内容' : '可疑内容',
-      time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
-      risk: riskLevel,
-    };
-    setDetectionResults(prev => [newRecord, ...prev]);
-    setDetectInput('');
-
-    if (state.userId && isUrl) {
-      try {
-        await api.post(endpoints.interaction.report(state.userId), {
-          type: 'fraud', content: detectInput.trim(), url: detectInput.trim(),
+    // 文本输入检测
+    if ((activeDetectTab === 'link' || activeDetectTab === 'content') && !detectInput.trim()) {
+      return;
+    }
+    // 文件上传检测
+    if ((activeDetectTab === 'image' || activeDetectTab === 'file') && !selectedFile) {
+      return;
+    }
+    
+    setIsDetecting(true);
+    setSandboxResult(null);
+    
+    try {
+      let result: any = null;
+      const input = detectInput.trim();
+      
+      // 根据当前 Tab 调用不同的检测 API
+      if (activeDetectTab === 'link') {
+        const res = await api.post(endpoints.detect.link, { url: input, sandbox: enableSandbox });
+        result = res.data;
+        if (result.sandbox) {
+          setSandboxResult(result.sandbox);
+        }
+      } else if (activeDetectTab === 'content') {
+        const res = await api.post(endpoints.detect.content, { content: input });
+        result = res.data;
+      } else if (activeDetectTab === 'image' && selectedFile) {
+        // 图片上传
+        const formData = new FormData();
+        formData.append('file', selectedFile);
+        const res = await fetch('/api/detect/image', {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${localStorage.getItem('auth_token')}` },
+          body: formData,
         });
-        await refreshProfile();
-      } catch { /* offline */ }
+        const json = await res.json();
+        result = json.data;
+      } else if (activeDetectTab === 'file' && selectedFile) {
+        // 文件上传
+        const formData = new FormData();
+        formData.append('file', selectedFile);
+        const res = await fetch('/api/detect/file', {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${localStorage.getItem('auth_token')}` },
+          body: formData,
+        });
+        const json = await res.json();
+        result = json.data;
+      }
+      
+      // 映射风险等级
+      const riskMap: Record<string, 'danger' | 'warning' | 'safe'> = {
+        critical: 'danger',
+        dangerous: 'danger',
+        high: 'danger',
+        medium: 'warning',
+        suspicious: 'warning',
+        low: 'safe',
+        safe: 'safe',
+      };
+      
+      const riskLevel = riskMap[result.risk_level] || 'safe';
+      
+      const displayText = activeDetectTab === 'image' || activeDetectTab === 'file'
+        ? selectedFile?.name || '文件'
+        : input;
+      
+      const newRecord = {
+        url: displayText,
+        type: result.risk_score >= 60 ? '高风险内容' : result.risk_score >= 30 ? '可疑内容' : '安全内容',
+        time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+        risk: riskLevel,
+      };
+      
+      setDetectionResults(prev => [newRecord, ...prev]);
+      setDetectInput('');
+      setSelectedFile(null);
+      
+      // 如果是链接且登录，同时提交举报
+      if (state.userId && activeDetectTab === 'link') {
+        try {
+          await api.post(endpoints.interaction.report(state.userId), {
+            type: 'fraud', content: input, url: input,
+          });
+          await refreshProfile();
+        } catch { /* 忽略举报错误 */ }
+      }
+    } catch (error: any) {
+      console.error('检测失败:', error);
+      // 降级到简单逻辑
+      const isUrl = /^https?:\/\//i.test(detectInput);
+      const riskLevel = isUrl ? ('warning' as const) : ('safe' as const);
+      const newRecord = {
+        url: detectInput.trim() || selectedFile?.name || '检测项',
+        type: riskLevel === 'safe' ? '安全内容' : '可疑内容',
+        time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+        risk: riskLevel,
+      };
+      setDetectionResults(prev => [newRecord, ...prev]);
+      setDetectInput('');
+      setSelectedFile(null);
+    } finally {
+      setIsDetecting(false);
     }
   };
 
-  const streakDays = 7;
+  const handleCheckin = async () => {
+    if (checkingIn) return;
+    setCheckingIn(true);
+    try {
+      await checkIn();
+    } finally {
+      setCheckingIn(false);
+    }
+  };
+
+  const streakDays = state.streakDays;
   const weekDays = ['一', '二', '三', '四', '五', '六', '日'];
   const unlockedCount = state.badges.filter(b => b.unlockedAt).length;
   const todayPoints = 65;
+  const checkinStatus = state.checkinStatus;
+  const isTodayCheckedIn = checkinStatus?.checked_in ?? false;
 
   return (
     <div className="min-h-full" style={{ background: 'var(--background)' }}>
@@ -326,7 +435,7 @@ export default function Home() {
 
           {/* Streak Card */}
           <div
-            className="rounded-2xl p-4 md:p-5 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg"
+            className="rounded-2xl p-4 md:p-5 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg relative overflow-hidden"
             style={{ background: 'var(--card)', border: '1px solid var(--border)' }}
           >
             <div className="text-[11px] font-medium opacity-60 mb-2" style={{ color: 'var(--muted-foreground)' }}>
@@ -340,21 +449,64 @@ export default function Home() {
               <span className="text-xs opacity-60 mb-0.5" style={{ color: 'var(--muted-foreground)' }}>天</span>
             </div>
             <p className="text-[11px] opacity-50 mb-3" style={{ color: 'var(--muted-foreground)' }}>
-              再学 2 天获额外奖励
+              {streakDays >= 100
+                ? '已达成百日坚持！最强守护者！'
+                : streakDays >= 30
+                  ? '已达成全勤标兵！继续坚持！'
+                  : `坚持就是胜利，明天可获 +${Math.min(5 + (streakDays + 1) * 2, 30)} 积分`}
             </p>
+
+            {/* Check-in Button */}
+            {isTodayCheckedIn ? (
+              <div className="flex items-center gap-2 py-2.5 px-4 rounded-xl text-sm font-semibold mb-3 transition-all"
+                style={{
+                  background: 'rgba(16,185,129,0.1)',
+                  color: '#10b981',
+                  border: '1px solid rgba(16,185,129,0.2)',
+                }}>
+                <CalendarCheck size={16} />
+                <span>今日已签到</span>
+                {checkinStatus?.today_points && checkinStatus.today_points > 0 && (
+                  <span className="ml-auto flex items-center gap-1">
+                    <Gift size={13} />
+                    <span>+{checkinStatus.today_points}</span>
+                  </span>
+                )}
+              </div>
+            ) : (
+              <button
+                onClick={handleCheckin}
+                disabled={checkingIn}
+                className="w-full py-2.5 rounded-xl text-sm font-semibold text-white mb-3 transition-all hover:shadow-lg hover:scale-[1.02] active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                style={{ background: 'linear-gradient(135deg, #f97316, #ef4444)' }}>
+                <CalendarCheck size={16} />
+                {checkingIn ? '签到中...' : '立即签到'}
+              </button>
+            )}
+
+            {/* Week visualization */}
             <div className="flex gap-1">
-              {weekDays.map((day, i) => (
-                <div key={day} className="flex-1 flex flex-col items-center gap-1 py-1 rounded-lg text-center"
+              {weekDays.map((day, i) => {
+                const todayIdx = (new Date().getDay() + 6) % 7; // Mon=0 ... Sun=6
+                const isChecked = i <= (streakDays - 1) % 7 && streakDays > 0;
+                const isToday = i === todayIdx;
+                return (
+                <div key={day} className="flex-1 flex flex-col items-center gap-1 py-1 rounded-lg text-center relative"
                   style={{
-                    background: i < streakDays % 7 ? 'var(--primary-soft)' : 'transparent',
-                    border: i < streakDays % 7 ? '1px solid rgba(79,110,247,0.18)' : '1px solid var(--border)',
+                    background: isChecked ? 'var(--primary-soft)' : 'transparent',
+                    border: isToday
+                      ? '2px solid #f97316'
+                      : isChecked
+                        ? '1px solid rgba(79,110,247,0.18)'
+                        : '1px solid var(--border)',
                   }}>
                   <span className="text-[10px] opacity-60" style={{ color: 'var(--muted-foreground)' }}>{day}</span>
-                  {i < streakDays % 7
+                  {isChecked
                     ? <CheckCircle2 size={10} fill="var(--primary)" style={{ color: '#fff' }} />
                     : <Circle size={10} style={{ color: 'var(--border)' }} />}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -544,27 +696,132 @@ export default function Home() {
 
               {/* Input */}
               <div className="mb-3">
-                <input
-                  value={detectInput}
-                  onChange={e => setDetectInput(e.target.value)}
-                  onKeyDown={e => e.key === 'Enter' && handleDetect()}
-                  placeholder={activeDetectTab === 'link' ? '输入可疑链接进行检测...' : '输入待检测内容...'}
-                  className="w-full bg-transparent outline-none text-sm px-4 py-3 rounded-xl"
-                  style={{ background: 'var(--muted)', border: '1px solid var(--border)', color: 'var(--foreground)' }} />
-                <div className="flex items-center gap-2 mt-2">
-                  <LinkIcon size={11} style={{ color: 'var(--muted-foreground)' }} />
-                  <span className="text-[10px] opacity-50" style={{ color: 'var(--muted-foreground)' }}>
-                    示例: https://example.com/bc
-                  </span>
-                </div>
+                {(activeDetectTab === 'link' || activeDetectTab === 'content') ? (
+                  <>
+                    <input
+                      value={detectInput}
+                      onChange={e => setDetectInput(e.target.value)}
+                      onKeyDown={e => e.key === 'Enter' && handleDetect()}
+                      placeholder={activeDetectTab === 'link' ? '输入可疑链接进行检测...' : '输入待检测内容...'}
+                      className="w-full bg-transparent outline-none text-sm px-4 py-3 rounded-xl"
+                      style={{ background: 'var(--muted)', border: '1px solid var(--border)', color: 'var(--foreground)' }} />
+                    <div className="flex items-center gap-2 mt-2">
+                      <LinkIcon size={11} style={{ color: 'var(--muted-foreground)' }} />
+                      <span className="text-[10px] opacity-50" style={{ color: 'var(--muted-foreground)' }}>
+                        示例: https://example.com/bc
+                      </span>
+                    </div>
+                    {activeDetectTab === 'link' && (
+                      <div className="flex items-center gap-2 mt-2 px-1">
+                        <input
+                          type="checkbox"
+                          checked={enableSandbox}
+                          onChange={e => setEnableSandbox(e.target.checked)}
+                          className="w-4 h-4 rounded"
+                          style={{ accentColor: 'var(--primary)' }}
+                        />
+                        <span className="text-[11px]" style={{ color: 'var(--foreground)' }}>
+                          启用沙箱访问测试（更严谨，但稍慢）
+                        </span>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <label className="w-full flex flex-col items-center justify-center px-4 py-6 rounded-xl cursor-pointer transition-all hover:opacity-80"
+                      style={{ background: 'var(--muted)', border: '2px dashed var(--border)' }}>
+                      <input
+                        type="file"
+                        accept={activeDetectTab === 'image' ? 'image/*' : '*'}
+                        onChange={e => setSelectedFile(e.target.files?.[0] || null)}
+                        className="hidden"
+                      />
+                      {selectedFile ? (
+                        <>
+                          <FileWarning size={20} style={{ color: 'var(--primary)' }} />
+                          <span className="text-xs mt-2 font-medium" style={{ color: 'var(--foreground)' }}>
+                            {selectedFile.name}
+                          </span>
+                          <span className="text-[10px] mt-1 opacity-50" style={{ color: 'var(--muted-foreground)' }}>
+                            {(selectedFile.size / 1024).toFixed(1)} KB
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Eye size={20} style={{ color: 'var(--muted-foreground)' }} />
+                          <span className="text-xs mt-2" style={{ color: 'var(--muted-foreground)' }}>
+                            点击选择{activeDetectTab === 'image' ? '图片' : '文件'}
+                          </span>
+                          <span className="text-[10px] mt-1 opacity-50" style={{ color: 'var(--muted-foreground)' }}>
+                            支持 {activeDetectTab === 'image' ? 'JPG、PNG、GIF 等格式' : 'TXT、PDF、DOCX 等格式'}
+                          </span>
+                        </>
+                      )}
+                    </label>
+                  </>
+                )}
               </div>
 
               {/* Detect Button */}
               <button onClick={handleDetect}
-                className="w-full py-2.5 rounded-xl text-sm font-semibold text-white mb-4 transition-all hover:shadow-lg hover:scale-[1.01]"
+                disabled={isDetecting}
+                className="w-full py-2.5 rounded-xl text-sm font-semibold text-white mb-4 transition-all hover:shadow-lg hover:scale-[1.01] disabled:opacity-50 disabled:cursor-not-allowed"
                 style={{ background: 'var(--primary-gradient)' }}>
-                立即检测
+                {isDetecting ? '检测中...' : '立即检测'}
               </button>
+
+              {/* Sandbox Result */}
+              {sandboxResult && (
+                <div className="mb-3 p-3 rounded-xl text-xs" style={{ background: 'var(--muted)', border: '1px solid var(--border)' }}>
+                  <div className="font-semibold mb-2 flex items-center gap-2" style={{ color: 'var(--foreground)' }}>
+                    <Shield size={14} />
+                    沙箱访问报告
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <span className="opacity-60">访问状态:</span>
+                      <span className={sandboxResult.accessible ? 'text-green-600' : 'text-red-600'}>
+                        {sandboxResult.accessible ? '✓ 可访问' : '✗ 无法访问'}
+                      </span>
+                      {sandboxResult.status_code > 0 && <span className="opacity-60">({sandboxResult.status_code})</span>}
+                    </div>
+                    {sandboxResult.response_time_ms > 0 && (
+                      <div className="flex items-center gap-2">
+                        <span className="opacity-60">响应时间:</span>
+                        <span>{sandboxResult.response_time_ms}ms</span>
+                      </div>
+                    )}
+                    {sandboxResult.redirect_count > 0 && (
+                      <div className="flex items-center gap-2">
+                        <span className="opacity-60">重定向:</span>
+                        <span className="text-orange-600">{sandboxResult.redirect_count} 次</span>
+                      </div>
+                    )}
+                    {sandboxResult.https !== undefined && (
+                      <div className="flex items-center gap-2">
+                        <span className="opacity-60">加密:</span>
+                        <span className={sandboxResult.https ? 'text-green-600' : 'text-orange-600'}>
+                          {sandboxResult.https ? 'HTTPS ✓' : 'HTTP (不安全)'}
+                        </span>
+                      </div>
+                    )}
+                    {sandboxResult.page_title && (
+                      <div className="flex items-start gap-2">
+                        <span className="opacity-60 flex-shrink-0">页面标题:</span>
+                        <span className="flex-1 truncate">{sandboxResult.page_title}</span>
+                      </div>
+                    )}
+                    {sandboxResult.sandbox_warnings && sandboxResult.sandbox_warnings.length > 0 && (
+                      <div className="mt-2 pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
+                        <div className="font-medium mb-1 opacity-80">⚠️ 发现告警:</div>
+                        {sandboxResult.sandbox_warnings.map((w: string, i: number) => (
+                          <div key={i} className="text-[10px] opacity-70 leading-relaxed">{w}</div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* History */}
               <div className="flex-1 min-h-0">

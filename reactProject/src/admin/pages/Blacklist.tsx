@@ -1,33 +1,39 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import {
-  Box, Card, CardContent, Typography, Chip, Stack, IconButton,
+  Box, Typography, Stack, IconButton,
   Button, Table, TableHead, TableBody, TableRow, TableCell,
   TableContainer, Paper, Tooltip, LinearProgress, TextField,
-  InputAdornment, FormControl, InputLabel, Select, MenuItem,
-  Dialog, DialogTitle, DialogContent, DialogActions, Snackbar, Alert,
+  FormControl, InputLabel, Select, MenuItem,
+  Dialog, DialogTitle, DialogContent, DialogActions,
 } from '@mui/material';
-import { Search, Plus, Trash2, Globe, Phone, User, AlertTriangle, RefreshCw } from 'lucide-react';
+import { Plus, Trash2, RefreshCw } from 'lucide-react';
 import type { BlacklistRecord, PaginatedResult } from '../mock/types';
 import { getBlacklists, deleteBlacklist, addBlacklist } from '../mock/api';
 import { useAdminSync } from '../../shared/hooks/useAdminSync';
+import { useAdminToast, AdminSnackbar, SearchBar, StatusChip } from '../components';
+import type { SearchFilter } from '../components';
+
+const SEARCH_FILTERS: SearchFilter[] = [
+  { key: 'type', label: '类型', options: [
+    { value: 'url', label: '网址' },
+    { value: 'phone', label: '手机号' },
+    { value: 'account', label: '账号' },
+  ]},
+];
 
 export default function Blacklist() {
   const [data, setData] = useState<PaginatedResult<BlacklistRecord> | null>(null);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
-  const [filterType, setFilterType] = useState('');
   const [searchKeyword, setSearchKeyword] = useState('');
+  const [filterType, setFilterType] = useState('');
   const [addOpen, setAddOpen] = useState(false);
   const [formValue, setFormValue] = useState('');
   const [formType, setFormType] = useState<'url' | 'phone' | 'account'>('url');
   const [formReason, setFormReason] = useState('');
-  const [toast, setToast] = useState<{ open: boolean; message: string; severity: 'success' | 'info' | 'warning' | 'error' }>({ open: false, message: '', severity: 'info' });
+  const { toast, showToast, hideToast } = useAdminToast();
   const { syncBlacklists } = useAdminSync();
-
-  const showToast = (message: string, severity: 'success' | 'info' | 'warning' | 'error' = 'info') => {
-    setToast({ open: true, message, severity });
-  };
 
   const loadData = async () => {
     setLoading(true);
@@ -72,14 +78,11 @@ export default function Blacklist() {
     await loadData();
   };
 
-  const typeChip = (type: string) => {
-    const map: Record<string, { icon: React.ReactNode; label: string; color: any }> = {
-      url: { icon: <Globe size={12} />, label: '网址', color: 'primary' },
-      phone: { icon: <Phone size={12} />, label: '手机号', color: 'warning' },
-      account: { icon: <User size={12} />, label: '账号', color: 'error' },
+  const typeChipIcon = (type: string) => {
+    const map: Record<string, string> = {
+      url: '网址', phone: '手机号', account: '账号',
     };
-    const m = map[type] || { icon: <AlertTriangle size={12} />, label: type, color: 'default' as any };
-    return <Chip icon={m.icon} label={m.label} size="small" color={m.color} sx={{ height: 22, fontSize: 11 }} />;
+    return map[type] || type;
   };
 
   if (loading || !data) {
@@ -113,27 +116,14 @@ export default function Blacklist() {
         </Box>
 
         {/* Filter */}
-        <Card variant="outlined">
-          <CardContent sx={{ '&:last-child': { pb: 1.5 } }}>
-            <Stack direction="row" spacing={2} alignItems="center">
-              <TextField size="small" placeholder="搜索黑名单内容..."
-                value={searchKeyword}
-                onChange={e => { setSearchKeyword(e.target.value); setPage(1); }}
-                sx={{ flex: 1, maxWidth: 360 }}
-                InputProps={{ startAdornment: <InputAdornment position="start"><Search size={14} /></InputAdornment> }}
-              />
-              <FormControl size="small" sx={{ minWidth: 120 }}>
-                <InputLabel>类型</InputLabel>
-                <Select value={filterType} onChange={e => { setFilterType(e.target.value); setPage(1); }} label="类型">
-                  <MenuItem value="">全部</MenuItem>
-                  <MenuItem value="url">网址</MenuItem>
-                  <MenuItem value="phone">手机号</MenuItem>
-                  <MenuItem value="account">账号</MenuItem>
-                </Select>
-              </FormControl>
-            </Stack>
-          </CardContent>
-        </Card>
+        <SearchBar
+          placeholder="搜索黑名单内容..."
+          searchValue={searchKeyword}
+          onSearchChange={(v) => { setSearchKeyword(v); setPage(1); }}
+          filters={SEARCH_FILTERS}
+          filterValues={{ type: filterType }}
+          onFilterChange={(key, value) => { if (key === 'type') setFilterType(value); setPage(1); }}
+        />
 
         {/* Table */}
         <TableContainer component={Paper} variant="outlined">
@@ -151,9 +141,9 @@ export default function Blacklist() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {data.list.map(item => (
+              {(data.list || []).map(item => (
                 <TableRow key={item.id} hover>
-                  <TableCell>{typeChip(item.type)}</TableCell>
+                  <TableCell><StatusChip status={item.type} customLabel={typeChipIcon(item.type)} /></TableCell>
                   <TableCell>
                     <Typography variant="caption" sx={{ fontFamily: 'monospace', fontSize: 11 }}>
                       {item.value}
@@ -169,12 +159,7 @@ export default function Blacklist() {
                     <Typography variant="body2" fontWeight={700} color="error.main">{item.hitCount}</Typography>
                   </TableCell>
                   <TableCell>
-                    <Chip
-                      label={item.status === 'active' ? '生效' : item.status === 'blocked' ? '已拦截' : '停用'}
-                      size="small"
-                      color={item.status === 'active' ? 'success' : item.status === 'blocked' ? 'error' : 'default'}
-                      sx={{ height: 20, fontSize: 10 }}
-                    />
+                    <StatusChip status={item.status} />
                   </TableCell>
                   <TableCell>
                     <Typography variant="caption" color="text.secondary">{item.createdAt}</Typography>
@@ -240,16 +225,7 @@ export default function Blacklist() {
           </DialogActions>
         </Dialog>
 
-        <Snackbar
-          open={toast.open}
-          autoHideDuration={3000}
-          onClose={() => setToast(t => ({ ...t, open: false }))}
-          anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
-        >
-          <Alert onClose={() => setToast(t => ({ ...t, open: false }))} severity={toast.severity} variant="filled" sx={{ width: '100%' }}>
-            {toast.message}
-          </Alert>
-        </Snackbar>
+        <AdminSnackbar toast={toast} onClose={hideToast} />
       </Stack>
     </motion.div>
   );

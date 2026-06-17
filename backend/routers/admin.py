@@ -1,18 +1,26 @@
 """管理后台所有 API 路由"""
+import asyncio
+import csv
+import hashlib
+import io
 import json
-from datetime import datetime, timezone
+import logging
+from collections import defaultdict
+from datetime import datetime, timezone, timedelta
 from math import ceil
 from fastapi import APIRouter, Depends, HTTPException, Query, Header
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, update, delete, desc
+from sqlalchemy import select, func, update, delete, desc, case
 from jose import jwt, JWTError
 from database import get_db
 from models.user import User, Badge, UserBadge, PointsRecord
-from models.knowledge import FraudType, FraudCase, Scenario, ScenarioStep, ScenarioChoice, RiskRule
+from models.knowledge import FraudType, FraudCase, Scenario, ScenarioStep, ScenarioChoice, RiskRule, KnowledgeArticle
 from models.interaction import ChatSession, ChatMessage, RiskDetection, Report, Blacklist
 from models.management import OperationLog, SystemSetting, DictItem, Activity
 from models.ai import ModelConfig, PromptTemplate, ModelCallLog, SentimentRecord, SelfLearnTask, SelfLearnReview, SelfLearnMaterial
-from schemas import ApiResponse
+from models.shop import Prize, ExchangeRecord
+from schemas import ApiResponse, BadgeDefinitionCreate, BadgeDefinitionUpdate, AwardBadgeRequest, BatchReviewRequest, DictItemCreate, DictItemUpdate
 from config import SECRET_KEY, ALGORITHM
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -55,18 +63,63 @@ def paginate(query_result, page: int, page_size: int, total: int) -> dict:
 
 
 # ==================== Dashboard ====================
+def _date_prefix(date_obj):
+    """返回日期字符串前缀，如 '2026-06-11'"""
+    return date_obj.strftime("%Y-%m-%d")
+
+def _date_prefixes(days: int):
+    """生成最近 N 天的日期前缀列表"""
+    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    return [_date_prefix(today - timedelta(days=i)) for i in range(days)]
+
+def _pct_change(today_val: int, yesterday_val: int) -> int:
+    """计算变化百分比，四舍五入"""
+    if yesterday_val == 0:
+        return 100 if today_val > 0 else 0
+    return round((today_val - yesterday_val) / yesterday_val * 100)
+
+async def _count_like(db: AsyncSession, model, col, prefix: str) -> int:
+    """按 LIKE 前缀计数，用于字符串日期字段"""
+    q = select(func.count()).select_from(model).where(col.like(f"{prefix}%"))
+    return (await db.execute(q)).scalar() or 0
+
 @router.get("/dashboard", response_model=ApiResponse)
-async def get_dashboard(_admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
-    # 用户统计
+async def get_dashboard(
+    _admin: User = Depends(_require_admin),
+    range: str = Query("30", description="时间范围天数: 7/30/90"),
+    db: AsyncSession = Depends(get_db)
+):
+    days = 30
+    try:
+        days = int(range)
+        if days not in (7, 30, 90):
+            days = 30
+    except (ValueError, TypeError):
+        days = 30
+
+    today_str = _date_prefix(datetime.now(timezone.utc))
+    yesterday_str = _date_prefix(datetime.now(timezone.utc) - timedelta(days=1))
+
+    # ---- 用户统计 ----
     total_users = (await db.execute(select(func.count()).select_from(User))).scalar()
-    active_today = total_users  # simplified
+    today_new_users = await _count_like(db, User, User.created_at, today_str)
+    yesterday_new_users = await _count_like(db, User, User.created_at, yesterday_str)
+    new_users_change = _pct_change(today_new_users, yesterday_new_users)
 
-    # 风险检测统计
+    today_active = await _count_like(db, User, User.last_login_at, today_str)
+    yesterday_active = await _count_like(db, User, User.last_login_at, yesterday_str)
+    active_change = _pct_change(today_active, yesterday_active)
+
+    # ---- 风险检测统计 ----
     risk_blocked = (await db.execute(
-        select(func.count()).select_from(RiskDetection).where(RiskDetection.risk_level.in_(["high", "critical"]))
+        select(func.count()).select_from(RiskDetection)
+        .where(RiskDetection.risk_level.in_(["high", "critical"]))
     )).scalar()
+    today_risk = await _count_like(db, RiskDetection, RiskDetection.detected_at, today_str)
+    yesterday_risk = await _count_like(db, RiskDetection, RiskDetection.detected_at, yesterday_str)
+    risk_change = _pct_change(today_risk, yesterday_risk)
 
-    # 举报统计
+    # ---- 举报统计 ----
     report_count = (await db.execute(select(func.count()).select_from(Report))).scalar()
     pending_reports = (await db.execute(
         select(func.count()).select_from(Report).where(Report.status == "pending")
@@ -77,19 +130,49 @@ async def get_dashboard(_admin: User = Depends(_require_admin), db: AsyncSession
     resolved_reports = (await db.execute(
         select(func.count()).select_from(Report).where(Report.status == "resolved")
     )).scalar()
+    today_reports = await _count_like(db, Report, Report.created_at, today_str)
+    yesterday_reports = await _count_like(db, Report, Report.created_at, yesterday_str)
+    report_change = _pct_change(today_reports, yesterday_reports)
 
-    # 积分统计
+    # ---- 积分统计 ----
     points_issued = (await db.execute(select(func.sum(User.points)).select_from(User))).scalar() or 0
 
-    # 欺诈类型分布
+    # ---- 今日聊天 ----
+    today_chats = await _count_like(db, ChatSession, ChatSession.started_at, today_str)
+    yesterday_chats = await _count_like(db, ChatSession, ChatSession.started_at, yesterday_str)
+    chat_change = _pct_change(today_chats, yesterday_chats)
+
+    # ---- 高/严重风险事件 ----
+    high_risk_total = (await db.execute(
+        select(func.count()).select_from(RiskDetection)
+        .where(RiskDetection.risk_level.in_(["high", "critical"]))
+    )).scalar()
+
+    # ---- 趋势数据 (按天汇总) ----
+    prefixes = _date_prefixes(days)
+    # 反转成从早到晚
+    prefixes.reverse()
+    trends = []
+    for prefix in prefixes:
+        new_u = await _count_like(db, User, User.created_at, prefix)
+        risk_d = await _count_like(db, RiskDetection, RiskDetection.detected_at, prefix)
+        rpt_d = await _count_like(db, Report, Report.created_at, prefix)
+        trends.append({
+            "date": prefix[-5:],  # MM-DD
+            "newUsers": new_u,
+            "riskBlocked": risk_d,
+            "reports": rpt_d,
+        })
+
+    # ---- 欺诈类型分布 ----
     fraud_result = await db.execute(select(FraudType).where(FraudType.status == "active"))
     fraud_distribution = [
         {"name": ft.short_name, "value": ft.case_count or 0, "color": ft.color}
         for ft in fraud_result.scalars()
     ]
 
-    # 风险等级分布
-    risk_counts = {"high": 0, "medium": 0, "low": 0}
+    # ---- 风险等级分布 ----
+    risk_counts = {"high": 0, "medium": 0, "low": 0, "critical": 0}
     risk_dist_result = await db.execute(
         select(RiskDetection.risk_level, func.count()).group_by(RiskDetection.risk_level)
     )
@@ -101,30 +184,42 @@ async def get_dashboard(_admin: User = Depends(_require_admin), db: AsyncSession
         {"name": "低风险", "value": risk_counts.get("low", 0), "color": "#10b981"},
     ]
 
-    # 最近高风险事件
+    # ---- 最近高风险事件 ----
     recent_result = await db.execute(
         select(RiskDetection).where(RiskDetection.risk_level.in_(["high", "critical"]))
         .order_by(RiskDetection.detected_at.desc()).limit(5)
     )
-    recent_events = [{"id": r.id, "user": "", "type": r.fraud_type_name, "risk_level": r.risk_level,
-                      "content": r.content[:50], "time": r.detected_at, "status": "已处理"}
-                     for r in recent_result.scalars()]
+    recent_events = []
+    for r in recent_result.scalars():
+        uname = ""
+        if r.user_id:
+            u = (await db.execute(select(User).where(User.id == r.user_id))).scalar_one_or_none()
+            if u:
+                uname = u.nickname or u.username
+        recent_events.append({
+            "id": r.id, "user": uname, "type": r.fraud_type_name,
+            "risk_level": r.risk_level, "content": (r.content or "")[:50],
+            "time": r.detected_at, "status": "已处理",
+        })
 
-    # 最近举报
+    # ---- 最近举报 ----
     rpt_result = await db.execute(
         select(Report).order_by(Report.created_at.desc()).limit(5)
     )
-    recent_reports = [{"id": r.id, "content": r.content[:30], "time": r.created_at,
+    recent_reports = [{"id": r.id, "content": (r.content or "")[:30], "time": r.created_at,
                        "status": r.status, "type": r.type} for r in rpt_result.scalars()]
 
     return ApiResponse(data={
-        "user_count": total_users, "user_count_change": 0,
-        "active_today": active_today, "active_today_change": 0,
-        "risk_blocked": risk_blocked, "risk_blocked_change": 0,
-        "report_count": report_count, "report_count_change": 0,
+        "user_count": total_users, "user_count_change": new_users_change,
+        "new_users_today": today_new_users, "new_users_today_change": new_users_change,
+        "active_today": today_active, "active_today_change": active_change,
+        "risk_blocked": risk_blocked, "risk_blocked_change": risk_change,
+        "report_count": report_count, "report_count_change": report_change,
+        "pending_report_count": pending_reports,
         "points_issued": points_issued, "points_issued_change": 0,
-        "high_risk_events": risk_blocked, "high_risk_events_change": 0,
-        "trends": [],
+        "chat_sessions_today": today_chats, "chat_sessions_today_change": chat_change,
+        "high_risk_events": high_risk_total, "high_risk_events_change": 0,
+        "trends": trends,
         "fraud_type_distribution": fraud_distribution,
         "risk_level_distribution": risk_distribution,
         "recent_events": recent_events,
@@ -133,11 +228,153 @@ async def get_dashboard(_admin: User = Depends(_require_admin), db: AsyncSession
     })
 
 
+# ==================== Dashboard Export ====================
+@router.get("/dashboard/export", response_model=None)
+async def export_dashboard(
+    _admin: User = Depends(_require_admin),
+    range: str = Query("30", description="时间范围天数: 7/30/90"),
+    db: AsyncSession = Depends(get_db)
+):
+    """导出仪表盘统计数据为 CSV 文件"""
+    # 复用 Dashboard 的数据计算逻辑
+    days = 30
+    try:
+        days = int(range)
+        if days not in (7, 30, 90):
+            days = 30
+    except (ValueError, TypeError):
+        days = 30
+
+    today_str = _date_prefix(datetime.now(timezone.utc))
+    yesterday_str = _date_prefix(datetime.now(timezone.utc) - timedelta(days=1))
+
+    # ---- 用户统计 ----
+    total_users = (await db.execute(select(func.count()).select_from(User))).scalar()
+    today_new_users = await _count_like(db, User, User.created_at, today_str)
+    today_active = await _count_like(db, User, User.last_login_at, today_str)
+
+    # ---- 风险检测统计 ----
+    risk_blocked = (await db.execute(
+        select(func.count()).select_from(RiskDetection)
+        .where(RiskDetection.risk_level.in_(["high", "critical"]))
+    )).scalar()
+
+    # ---- 举报统计 ----
+    report_count = (await db.execute(select(func.count()).select_from(Report))).scalar()
+    pending_reports = (await db.execute(
+        select(func.count()).select_from(Report).where(Report.status == "pending")
+    )).scalar()
+    processing_reports = (await db.execute(
+        select(func.count()).select_from(Report).where(Report.status == "processing")
+    )).scalar()
+    resolved_reports = (await db.execute(
+        select(func.count()).select_from(Report).where(Report.status == "resolved")
+    )).scalar()
+
+    # ---- 积分统计 ----
+    points_issued = (await db.execute(select(func.sum(User.points)).select_from(User))).scalar() or 0
+
+    # ---- 今日聊天 ----
+    today_chats = await _count_like(db, ChatSession, ChatSession.started_at, today_str)
+
+    # ---- 高/严重风险事件 ----
+    high_risk_total = (await db.execute(
+        select(func.count()).select_from(RiskDetection)
+        .where(RiskDetection.risk_level.in_(["high", "critical"]))
+    )).scalar()
+
+    # ---- 趋势 ----
+    prefixes = _date_prefixes(days)
+    prefixes.reverse()
+    trends = []
+    for prefix in prefixes:
+        new_u = await _count_like(db, User, User.created_at, prefix)
+        risk_d = await _count_like(db, RiskDetection, RiskDetection.detected_at, prefix)
+        rpt_d = await _count_like(db, Report, Report.created_at, prefix)
+        trends.append({"date": prefix[-5:], "newUsers": new_u, "riskBlocked": risk_d, "reports": rpt_d})
+
+    # ---- 欺诈类型分布 ----
+    fraud_result = await db.execute(select(FraudType).where(FraudType.status == "active"))
+    fraud_distribution = [
+        {"name": ft.short_name, "value": ft.case_count or 0}
+        for ft in fraud_result.scalars()
+    ]
+
+    # ---- 风险等级分布 ----
+    risk_counts = {"high": 0, "medium": 0, "low": 0, "critical": 0}
+    risk_dist_result = await db.execute(
+        select(RiskDetection.risk_level, func.count()).group_by(RiskDetection.risk_level)
+    )
+    for level, count in risk_dist_result:
+        risk_counts[level] = count
+
+    # ---- 生成 CSV ----
+    output = io.StringIO()
+    output.write("\ufeff")  # BOM for Excel 中文兼容
+    writer = csv.writer(output)
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    range_label = f"近{days}天"
+
+    # 区块一：汇总统计
+    writer.writerow(["===== 仪表盘统计报表 ====="])
+    writer.writerow(["导出时间", now_str])
+    writer.writerow(["统计范围", range_label])
+    writer.writerow([])
+    writer.writerow(["=== 核心指标汇总 ==="])
+    writer.writerow(["指标", "数值"])
+    writer.writerow(["用户总数", total_users])
+    writer.writerow(["今日新增用户", today_new_users])
+    writer.writerow(["今日活跃用户", today_active])
+    writer.writerow(["风险劝阻总数(高/极高)", risk_blocked])
+    writer.writerow(["高风险事件数", high_risk_total])
+    writer.writerow(["举报总数", report_count])
+    writer.writerow(["待处理举报", pending_reports])
+    writer.writerow(["处理中举报", processing_reports])
+    writer.writerow(["已处理举报", resolved_reports])
+    writer.writerow(["累计发放积分", points_issued])
+    writer.writerow(["今日会话数", today_chats])
+    writer.writerow([])
+
+    # 区块二：每日趋势
+    writer.writerow(["=== 每日趋势数据 ==="])
+    writer.writerow(["日期", "新增用户", "风险劝阻", "举报数量"])
+    for t in trends:
+        writer.writerow([t["date"], t["newUsers"], t["riskBlocked"], t["reports"]])
+    writer.writerow([])
+
+    # 区块三：欺诈类型分布
+    writer.writerow(["=== 欺诈类型分布 ==="])
+    writer.writerow(["类型名称", "案例数量"])
+    fraud_total = sum(f["value"] for f in fraud_distribution)
+    for f in fraud_distribution:
+        pct = f"{(f['value'] / fraud_total * 100):.1f}%" if fraud_total > 0 else "0%"
+        writer.writerow([f["name"], f"{f['value']} ({pct})"])
+    writer.writerow([])
+
+    # 区块四：风险等级分布
+    writer.writerow(["=== 风险等级分布 ==="])
+    writer.writerow(["风险等级", "数量"])
+    writer.writerow(["高风险/极高", risk_counts.get("high", 0) + risk_counts.get("critical", 0)])
+    writer.writerow(["中风险", risk_counts.get("medium", 0)])
+    writer.writerow(["低风险", risk_counts.get("low", 0)])
+
+    output.seek(0)
+    now_ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv; charset=utf-8-sig",
+        headers={
+            "Content-Disposition": f"attachment; filename=dashboard_export_{now_ts}.csv"
+        },
+    )
+
+
 # ==================== Users ====================
 @router.get("/users", response_model=ApiResponse)
 async def get_users(
     _admin: User = Depends(_require_admin),
-    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
     keyword: str = Query(""), status: str = Query(""), role: str = Query(""),
     is_guest: str = Query(""),
     db: AsyncSession = Depends(get_db)
@@ -203,7 +440,7 @@ async def update_user(user_id: str, req: dict, _admin: User = Depends(_require_a
 @router.get("/fraud-types", response_model=ApiResponse)
 async def admin_get_fraud_types(
     _admin: User = Depends(_require_admin),
-    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
     keyword: str = Query(""), risk_level: str = Query(""),
     db: AsyncSession = Depends(get_db)
 ):
@@ -285,7 +522,7 @@ async def update_fraud_type(fraud_id: str, req: dict, _admin: User = Depends(_re
 @router.get("/fraud-cases", response_model=ApiResponse)
 async def list_fraud_cases(
     _admin: User = Depends(_require_admin),
-    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
     keyword: str = Query(""), fraud_type_id: str = Query(""),
     db: AsyncSession = Depends(get_db)
 ):
@@ -352,7 +589,7 @@ async def delete_fraud_case(case_id: str, _admin: User = Depends(_require_admin)
 @router.get("/scenarios", response_model=ApiResponse)
 async def admin_get_scenarios(
     _admin: User = Depends(_require_admin),
-    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
     db: AsyncSession = Depends(get_db)
 ):
     total = (await db.execute(select(func.count()).select_from(Scenario))).scalar()
@@ -383,7 +620,7 @@ async def admin_get_scenarios(
 @router.get("/risk-rules", response_model=ApiResponse)
 async def admin_get_risk_rules(
     _admin: User = Depends(_require_admin),
-    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
     keyword: str = Query(""), level: str = Query(""),
     db: AsyncSession = Depends(get_db)
 ):
@@ -395,8 +632,9 @@ async def admin_get_risk_rules(
     total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar()
     result = await db.execute(query.order_by(RiskRule.hit_count.desc()).offset((page - 1) * page_size).limit(page_size))
     items = [{"id": r.id, "name": r.name, "pattern": r.pattern, "level": r.level,
-              "fraud_type": r.fraud_type, "intent_type": r.intent_type, "status": r.status,
-              "hit_count": r.hit_count, "precision": r.precision, "created_at": r.created_at}
+              "fraud_type": r.fraud_type, "intent_type": r.intent_type, "message": r.message,
+              "status": r.status, "hit_count": r.hit_count, "precision": r.precision,
+              "created_at": r.created_at}
              for r in result.scalars()]
     return ApiResponse(data=paginate(items, page, page_size, total))
 
@@ -405,7 +643,7 @@ async def admin_get_risk_rules(
 @router.get("/risk-detections", response_model=ApiResponse)
 async def get_risk_detections(
     _admin: User = Depends(_require_admin),
-    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
     keyword: str = Query(""), risk_level: str = Query(""),
     db: AsyncSession = Depends(get_db)
 ):
@@ -433,7 +671,7 @@ async def get_risk_detections(
 @router.get("/reports", response_model=ApiResponse)
 async def get_reports(
     _admin: User = Depends(_require_admin),
-    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
     keyword: str = Query(""), status: str = Query(""), type: str = Query(""),
     db: AsyncSession = Depends(get_db)
 ):
@@ -478,7 +716,7 @@ async def update_report(report_id: str, req: dict, _admin: User = Depends(_requi
 @router.get("/blacklists", response_model=ApiResponse)
 async def get_blacklists(
     _admin: User = Depends(_require_admin),
-    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
     keyword: str = Query(""), type: str = Query(""),
     db: AsyncSession = Depends(get_db)
 ):
@@ -510,6 +748,19 @@ async def add_blacklist(req: dict, _admin: User = Depends(_require_admin), db: A
     return ApiResponse(data={"id": bl.id}, message="添加成功")
 
 
+@router.put("/blacklists/{bl_id}", response_model=ApiResponse)
+async def update_blacklist(bl_id: str, req: dict, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(Blacklist).where(Blacklist.id == bl_id))
+    bl = result.scalar_one_or_none()
+    if not bl:
+        raise HTTPException(status_code=404, detail="未找到")
+    for field in ["type", "value", "reason", "source", "status"]:
+        if field in req:
+            setattr(bl, field, req[field])
+    await db.commit()
+    return ApiResponse(message="更新成功")
+
+
 @router.delete("/blacklists/{bl_id}", response_model=ApiResponse)
 async def delete_blacklist(bl_id: str, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
     await db.execute(delete(Blacklist).where(Blacklist.id == bl_id))
@@ -521,7 +772,7 @@ async def delete_blacklist(bl_id: str, _admin: User = Depends(_require_admin), d
 @router.get("/chat-sessions", response_model=ApiResponse)
 async def get_chat_sessions_admin(
     _admin: User = Depends(_require_admin),
-    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
     keyword: str = Query(""), risk_level: str = Query(""),
     db: AsyncSession = Depends(get_db)
 ):
@@ -616,11 +867,74 @@ async def get_chat_session_messages_admin(
     return ApiResponse(data={"messages": messages})
 
 
+# ==================== Chat Session Export ====================
+@router.get("/chat-sessions/export", response_model=None)
+async def export_chat_sessions_admin(
+    _admin: User = Depends(_require_admin),
+    keyword: str = Query(""), risk_level: str = Query(""),
+    db: AsyncSession = Depends(get_db)
+):
+    """导出所有会话数据为 CSV 文件（支持筛选）"""
+    query = select(ChatSession)
+    if keyword:
+        query = query.where(ChatSession.last_message.contains(keyword))
+    if risk_level:
+        query = query.where(ChatSession.risk_level == risk_level)
+    result = await db.execute(query.order_by(ChatSession.started_at.desc()))
+    sessions = result.scalars().all()
+
+    output = io.StringIO()
+    output.write("\ufeff")  # BOM for Excel 中文兼容
+    writer = csv.writer(output)
+
+    # 表头
+    headers = ["会话ID", "用户ID", "用户名", "风险等级", "消息数",
+               "最新消息", "消息类型", "开始时间", "结束时间", "状态"]
+    writer.writerow(headers)
+
+    risk_label = {"none": "无风险", "low": "低", "medium": "中", "high": "高", "critical": "极高"}
+    status_label = {"active": "进行中", "ended": "已结束"}
+
+    for s in sessions:
+        user = (await db.execute(select(User).where(User.id == s.user_id))).scalar_one_or_none()
+        display_name = user.nickname or user.username if user else f"用户{s.user_id[:8]}"
+
+        # 查询消息类型
+        msg_types_raw = (await db.execute(
+            select(ChatMessage.type).where(ChatMessage.session_id == s.id).distinct()
+        )).scalars().all()
+        type_map = {"text": "文字", "image": "图片", "voice": "语音"}
+        msg_types_str = "、".join(type_map.get(t, t) for t in msg_types_raw) if msg_types_raw else "文字"
+
+        writer.writerow([
+            s.id,
+            s.user_id,
+            display_name,
+            risk_label.get(s.risk_level, s.risk_level),
+            s.message_count,
+            s.last_message,
+            msg_types_str,
+            s.started_at,
+            s.ended_at or "",
+            status_label.get(s.status, s.status),
+        ])
+
+    output.seek(0)
+    now = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv; charset=utf-8-sig",
+        headers={
+            "Content-Disposition": f"attachment; filename=chat_sessions_export_{now}.csv"
+        },
+    )
+
+
 # ==================== Points Records ====================
 @router.get("/points", response_model=ApiResponse)
 async def get_points_records_admin(
     _admin: User = Depends(_require_admin),
-    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
     keyword: str = Query(""), type: str = Query(""),
     db: AsyncSession = Depends(get_db)
 ):
@@ -644,7 +958,7 @@ async def get_points_records_admin(
 @router.get("/badges", response_model=ApiResponse)
 async def get_badge_records_admin(
     _admin: User = Depends(_require_admin),
-    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
     db: AsyncSession = Depends(get_db)
 ):
     total = (await db.execute(select(func.count()).select_from(UserBadge))).scalar()
@@ -662,17 +976,131 @@ async def get_badge_records_admin(
     return ApiResponse(data=paginate(items, page, page_size, total))
 
 
+# ==================== Badge Definitions CRUD ====================
+@router.get("/badge-definitions", response_model=ApiResponse)
+async def get_badge_definitions(
+    _admin: User = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """获取所有勋章定义列表"""
+    result = await db.execute(select(Badge).order_by(Badge.sort_order))
+    badges = [{"id": b.id, "name": b.name, "description": b.description,
+               "emoji": b.emoji, "condition_type": b.condition_type,
+               "condition_value": b.condition_value, "sort_order": b.sort_order}
+              for b in result.scalars()]
+    return ApiResponse(data=badges)
+
+
+@router.post("/badges", response_model=ApiResponse)
+async def create_badge_definition(
+    data: BadgeDefinitionCreate,
+    _admin: User = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """新增勋章定义"""
+    existing = (await db.execute(select(Badge).where(Badge.id == data.id))).scalar_one_or_none()
+    if existing:
+        raise HTTPException(status_code=400, detail=f"勋章ID '{data.id}' 已存在")
+    badge = Badge(
+        id=data.id, name=data.name, emoji=data.emoji,
+        description=data.description, condition_type=data.condition_type,
+        condition_value=data.condition_value, sort_order=data.sort_order,
+    )
+    db.add(badge)
+    await db.commit()
+    return ApiResponse(message="勋章创建成功", data={
+        "id": badge.id, "name": badge.name, "emoji": badge.emoji,
+        "description": badge.description, "condition_type": badge.condition_type,
+        "condition_value": badge.condition_value, "sort_order": badge.sort_order,
+    })
+
+
+@router.put("/badges/{badge_id}", response_model=ApiResponse)
+async def update_badge_definition(
+    badge_id: str,
+    data: BadgeDefinitionUpdate,
+    _admin: User = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """编辑勋章定义"""
+    badge = (await db.execute(select(Badge).where(Badge.id == badge_id))).scalar_one_or_none()
+    if not badge:
+        raise HTTPException(status_code=404, detail="勋章不存在")
+    update_data = data.model_dump(exclude_unset=True)
+    for key, value in update_data.items():
+        setattr(badge, key, value)
+    await db.commit()
+    await db.refresh(badge)
+    return ApiResponse(message="勋章更新成功", data={
+        "id": badge.id, "name": badge.name, "emoji": badge.emoji,
+        "description": badge.description, "condition_type": badge.condition_type,
+        "condition_value": badge.condition_value, "sort_order": badge.sort_order,
+    })
+
+
+@router.delete("/badges/{badge_id}", response_model=ApiResponse)
+async def delete_badge_definition(
+    badge_id: str,
+    _admin: User = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """删除勋章定义（同时删除用户已获得的记录）"""
+    badge = (await db.execute(select(Badge).where(Badge.id == badge_id))).scalar_one_or_none()
+    if not badge:
+        raise HTTPException(status_code=404, detail="勋章不存在")
+    # 删除关联的用户勋章记录
+    await db.execute(delete(UserBadge).where(UserBadge.badge_id == badge_id))
+    await db.delete(badge)
+    await db.commit()
+    return ApiResponse(message="勋章已删除")
+
+
+@router.post("/badges/award", response_model=ApiResponse)
+async def award_badge_to_user(
+    data: AwardBadgeRequest,
+    _admin: User = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """手动授予勋章给指定用户"""
+    # 检查用户是否存在
+    user = (await db.execute(select(User).where(User.id == data.user_id))).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    # 检查勋章是否存在
+    badge = (await db.execute(select(Badge).where(Badge.id == data.badge_id))).scalar_one_or_none()
+    if not badge:
+        raise HTTPException(status_code=404, detail="勋章不存在")
+    # 检查是否已拥有
+    existing = (await db.execute(
+        select(UserBadge).where(UserBadge.user_id == data.user_id, UserBadge.badge_id == data.badge_id)
+    )).scalar_one_or_none()
+    if existing:
+        raise HTTPException(status_code=400, detail="该用户已拥有此勋章")
+    # 授予勋章
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    user_badge = UserBadge(user_id=data.user_id, badge_id=data.badge_id, unlocked_at=now_str)
+    db.add(user_badge)
+    await db.commit()
+    return ApiResponse(message="勋章授予成功", data={
+        "user_id": data.user_id, "badge_id": data.badge_id,
+        "badge_name": badge.name, "badge_emoji": badge.emoji, "unlocked_at": now_str,
+    })
+
+
 # ==================== Operation Logs ====================
 @router.get("/logs", response_model=ApiResponse)
 async def get_logs(
     _admin: User = Depends(_require_admin),
-    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
     keyword: str = Query(""),
+    action: str = Query(""),
     db: AsyncSession = Depends(get_db)
 ):
     query = select(OperationLog)
     if keyword:
-        query = query.where(OperationLog.action.contains(keyword) | OperationLog.target.contains(keyword))
+        query = query.where(OperationLog.action.contains(keyword) | OperationLog.target.contains(keyword) | OperationLog.operator_name.contains(keyword) | OperationLog.detail.contains(keyword))
+    if action:
+        query = query.where(OperationLog.action == action)
     total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar()
     result = await db.execute(
         query.order_by(OperationLog.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
@@ -681,6 +1109,64 @@ async def get_logs(
               "action": l.action, "target": l.target, "detail": l.detail,
               "ip": l.ip, "created_at": l.created_at} for l in result.scalars()]
     return ApiResponse(data=paginate(items, page, page_size, total))
+
+
+@router.get("/logs/export", response_model=None)
+async def export_logs(
+    _admin: User = Depends(_require_admin),
+    keyword: str = Query(""),
+    action: str = Query(""),
+    db: AsyncSession = Depends(get_db)
+):
+    """导出操作日志为 CSV 文件（支持筛选）"""
+    query = select(OperationLog)
+    if keyword:
+        query = query.where(OperationLog.action.contains(keyword) | OperationLog.target.contains(keyword) | OperationLog.operator_name.contains(keyword) | OperationLog.detail.contains(keyword))
+    if action:
+        query = query.where(OperationLog.action == action)
+    result = await db.execute(query.order_by(OperationLog.created_at.desc()))
+    logs = result.scalars().all()
+
+    output = io.StringIO()
+    output.write("\ufeff")  # BOM for Excel 中文兼容
+    writer = csv.writer(output)
+
+    # 表头
+    headers = ["操作人", "操作类型", "操作对象", "详情", "IP地址", "时间"]
+    writer.writerow(headers)
+
+    for l in logs:
+        writer.writerow([
+            l.operator_name or "",
+            l.action or "",
+            l.target or "",
+            l.detail or "",
+            l.ip or "",
+            l.created_at or "",
+        ])
+
+    output.seek(0)
+    now = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv; charset=utf-8-sig",
+        headers={
+            "Content-Disposition": f"attachment; filename=operation_logs_export_{now}.csv"
+        },
+    )
+
+
+@router.get("/logs/actions", response_model=ApiResponse)
+async def get_log_actions(
+    _admin: User = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """返回所有出现过的操作类型（去重）"""
+    result = await db.execute(
+        select(OperationLog.action).distinct().order_by(OperationLog.action)
+    )
+    actions = [row[0] for row in result.all() if row[0]]
+    return ApiResponse(data=actions)
 
 
 # ==================== System Settings ====================
@@ -712,6 +1198,60 @@ async def get_dict(_admin: User = Depends(_require_admin), db: AsyncSession = De
               "description": d.description, "color": d.color, "sort_order": d.sort_order}
              for d in result.scalars()]
     return ApiResponse(data=items)
+
+
+@router.post("/dict", response_model=ApiResponse)
+async def create_dict(req: DictItemCreate, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
+    """新增字典项"""
+    import uuid
+    item = DictItem(
+        id=uuid.uuid4().hex[:12],
+        category=req.category,
+        label=req.label,
+        value=req.value,
+        description=req.description or "",
+        color=req.color or "",
+        sort_order=req.sort_order or 0,
+    )
+    db.add(item)
+    await db.commit()
+    await db.refresh(item)
+    return ApiResponse(data={
+        "id": item.id, "category": item.category, "label": item.label,
+        "value": item.value, "description": item.description,
+        "color": item.color, "sort_order": item.sort_order,
+    }, message="字典项添加成功")
+
+
+@router.put("/dict/{dict_id}", response_model=ApiResponse)
+async def update_dict(dict_id: str, req: DictItemUpdate, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
+    """编辑字典项"""
+    result = await db.execute(select(DictItem).where(DictItem.id == dict_id))
+    item = result.scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=404, detail="字典项不存在")
+    update_data = req.model_dump(exclude_unset=True)
+    for field, val in update_data.items():
+        setattr(item, field, val)
+    await db.commit()
+    await db.refresh(item)
+    return ApiResponse(data={
+        "id": item.id, "category": item.category, "label": item.label,
+        "value": item.value, "description": item.description,
+        "color": item.color, "sort_order": item.sort_order,
+    }, message="字典项修改成功")
+
+
+@router.delete("/dict/{dict_id}", response_model=ApiResponse)
+async def delete_dict(dict_id: str, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
+    """删除字典项"""
+    result = await db.execute(select(DictItem).where(DictItem.id == dict_id))
+    item = result.scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=404, detail="字典项不存在")
+    await db.delete(item)
+    await db.commit()
+    return ApiResponse(message="字典项已删除")
 
 
 # ==================== Model Config ====================
@@ -791,6 +1331,18 @@ async def update_model_config(config_id: str, req: dict, _admin: User = Depends(
     return ApiResponse(message="更新成功")
 
 
+@router.delete("/model-configs/{config_id}", response_model=ApiResponse)
+async def delete_model_config(config_id: str, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
+    """删除模型配置"""
+    result = await db.execute(select(ModelConfig).where(ModelConfig.id == config_id))
+    m = result.scalar_one_or_none()
+    if not m:
+        raise HTTPException(status_code=404, detail="未找到该模型配置")
+    await db.delete(m)
+    await db.commit()
+    return ApiResponse(message="模型配置已删除")
+
+
 # ==================== Prompt Templates ====================
 @router.get("/prompt-templates", response_model=ApiResponse)
 async def get_prompt_templates(_admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
@@ -807,20 +1359,28 @@ async def get_prompt_templates(_admin: User = Depends(_require_admin), db: Async
 @router.get("/model-call-logs", response_model=ApiResponse)
 async def get_model_call_logs(
     _admin: User = Depends(_require_admin),
-    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
     db: AsyncSession = Depends(get_db)
 ):
     total = (await db.execute(select(func.count()).select_from(ModelCallLog))).scalar()
+    # LEFT JOIN model_configs 取显示名称（name），若配置已删除则回退到日志记录的 model_name
     result = await db.execute(
-        select(ModelCallLog).order_by(ModelCallLog.created_at.desc())
+        select(ModelCallLog, ModelConfig.name)
+        .outerjoin(ModelConfig, ModelCallLog.model_id == ModelConfig.id)
+        .order_by(ModelCallLog.created_at.desc())
         .offset((page - 1) * page_size).limit(page_size)
     )
-    items = [{"id": l.id, "model_id": l.model_id, "model_name": l.model_name,
-              "prompt_template_id": l.prompt_template_id, "scenario": l.scenario,
-              "input_preview": l.input_preview, "output_preview": l.output_preview,
-              "tokens_used": l.tokens_used, "response_time": l.response_time,
-              "success": bool(l.success), "error_message": l.error_message or "",
-              "created_at": l.created_at} for l in result.scalars()]
+    items = []
+    for l, cfg_name in result:
+        display_name = cfg_name or l.model_name or "未知模型"
+        items.append({
+            "id": l.id, "model_id": l.model_id, "model_name": display_name,
+            "prompt_template_id": l.prompt_template_id, "scenario": l.scenario,
+            "input_preview": l.input_preview, "output_preview": l.output_preview,
+            "tokens_used": l.tokens_used, "response_time": l.response_time,
+            "success": bool(l.success), "error_message": l.error_message or "",
+            "created_at": l.created_at,
+        })
     return ApiResponse(data=paginate(items, page, page_size, total))
 
 
@@ -863,22 +1423,120 @@ async def get_model_call_stats(
     })
 
 
+# ==================== Per-Model Call Stats ====================
+@router.get("/model-call-per-model-stats", response_model=ApiResponse)
+async def get_model_call_per_model_stats(
+    _admin: User = Depends(_require_admin),
+    range: int = Query(30, ge=1, le=365),
+    db: AsyncSession = Depends(get_db)
+):
+    """返回各模型的调用统计（调用次数、Token 消耗、成功率、平均响应时间）"""
+    cutoff_date = (datetime.now(timezone.utc) - timedelta(days=range)).strftime("%Y-%m-%d %H:%M:%S")
+
+    # 按模型分组统计，JOIN model_configs 仅保留仍存在的模型
+    stats_result = await db.execute(
+        select(
+            ModelCallLog.model_id,
+            ModelConfig.name.label("model_name"),
+            func.count().label("call_count"),
+            func.sum(ModelCallLog.tokens_used).label("total_tokens"),
+            func.avg(ModelCallLog.response_time).label("avg_response_time"),
+            func.sum(case((ModelCallLog.success == 1, 1), else_=0)).label("success_count"),
+        )
+        .join(ModelConfig, ModelCallLog.model_id == ModelConfig.id)  # INNER JOIN 只保留存在的模型
+        .where(ModelCallLog.created_at >= cutoff_date)
+        .group_by(ModelCallLog.model_id, ModelConfig.name)
+        .order_by(func.count().desc())
+    )
+
+    model_colors = ["#4F6EF7", "#10b981", "#f59e0b", "#8b5cf6", "#ef4444", "#06b6d4",
+                    "#ec4899", "#f97316", "#84cc16", "#6366f1", "#14b8a6", "#e11d48"]
+
+    items = []
+    for i, row in enumerate(stats_result):
+        call_count = row.call_count
+        total_tokens = row.total_tokens or 0
+        avg_rt = round(float(row.avg_response_time)) if row.avg_response_time else 0
+        success_count = row.success_count or 0
+        success_rate = round(success_count / call_count * 100, 1) if call_count > 0 else 0
+        items.append({
+            "model_name": row.model_name,
+            "model_id": row.model_id,
+            "call_count": call_count,
+            "total_tokens": total_tokens,
+            "avg_response_time": avg_rt,
+            "success_count": success_count,
+            "success_rate": success_rate,
+            "color": model_colors[i % len(model_colors)],
+        })
+
+    return ApiResponse(data={"items": items, "range_days": range})
+
+
 # ==================== Sentiment ====================
+
+# 共享常量：情感标签映射
+_SENTIMENT_COLORS = {"positive": "#10b981", "negative": "#ef4444", "anxious": "#f59e0b",
+                     "angry": "#dc2626", "confused": "#8b5cf6", "neutral": "#6b7280"}
+_SENTIMENT_LABELS_CN = {"positive": "积极", "negative": "消极", "anxious": "焦虑",
+                        "angry": "愤怒", "confused": "困惑", "neutral": "中性"}
+_SENTIMENT_ALL = ["positive", "negative", "anxious", "angry", "neutral", "confused"]
+_HIGH_RISK_LABELS = {"negative", "angry", "anxious"}
+
+
 @router.get("/sentiment", response_model=ApiResponse)
 async def get_sentiment_stats(_admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
-    total = (await db.execute(select(func.count()).select_from(SentimentRecord))).scalar()
-    # 分布
+    now = datetime.now(timezone.utc)
+    today_str = now.strftime("%Y-%m-%d")
+    seven_days_ago = now - timedelta(days=6)
+
+    # 分布查询：label 分组统计（同时得出 total）
     dist_result = await db.execute(
         select(SentimentRecord.label, func.count()).group_by(SentimentRecord.label)
     )
-    colors = {"positive": "#10b981", "negative": "#ef4444", "anxious": "#f59e0b",
-              "angry": "#dc2626", "confused": "#8b5cf6", "neutral": "#6b7280"}
-    labels_cn = {"positive": "积极", "negative": "消极", "anxious": "焦虑",
-                 "angry": "愤怒", "confused": "困惑", "neutral": "中性"}
-    distribution = [{"label": labels_cn.get(label, label), "value": count,
-                     "color": colors.get(label, "#6b7280")}
-                    for label, count in dist_result]
+    dist_rows = list(dist_result)
+    total = sum(c for _, c in dist_rows)
+    distribution = [
+        {"label": _SENTIMENT_LABELS_CN.get(label, label), "value": count,
+         "color": _SENTIMENT_COLORS.get(label, "#6b7280")}
+        for label, count in dist_rows
+    ]
 
+    # 高风险计数：直接从分布结果中求和，避免额外查询
+    high_risk_count = sum(c for label, c in dist_rows if label in _HIGH_RISK_LABELS)
+
+    # 今日记录数：使用 date() 函数精确匹配
+    today_total = (await db.execute(
+        select(func.count()).select_from(SentimentRecord)
+        .where(func.date(SentimentRecord.created_at) == today_str)
+    )).scalar() or 0
+
+    # 近 7 日趋势（按日期 + 标签双重分组），添加范围限定
+    trend_rows = await db.execute(
+        select(
+            func.date(SentimentRecord.created_at),
+            SentimentRecord.label,
+            func.count()
+        ).where(
+            func.date(SentimentRecord.created_at) >= seven_days_ago.strftime("%Y-%m-%d")
+        ).group_by(
+            func.date(SentimentRecord.created_at),
+            SentimentRecord.label
+        )
+    )
+    trend_map: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for d, label, count in trend_rows:
+        trend_map[d][label] = count
+    trends = []
+    for i in range(6, -1, -1):
+        day = (now - timedelta(days=i)).strftime("%Y-%m-%d")
+        day_data = trend_map.get(day, {})
+        entry: dict = {"date": day}
+        for lb in _SENTIMENT_ALL:
+            entry[lb] = day_data.get(lb, 0)
+        trends.append(entry)
+
+    # 最近记录
     recent = await db.execute(
         select(SentimentRecord).order_by(SentimentRecord.created_at.desc()).limit(10)
     )
@@ -889,9 +1547,9 @@ async def get_sentiment_stats(_admin: User = Depends(_require_admin), db: AsyncS
                for s in recent.scalars()]
 
     return ApiResponse(data={
-        "total": total, "today_total": len(records),
-        "distribution": distribution, "trends": [],
-        "high_risk_count": 0, "recent_records": records,
+        "total": total, "today_total": today_total,
+        "distribution": distribution, "trends": trends,
+        "high_risk_count": high_risk_count, "recent_records": records,
     })
 
 
@@ -915,7 +1573,7 @@ async def get_self_learn_tasks(_admin: User = Depends(_require_admin), db: Async
 @router.get("/self-learn/reviews", response_model=ApiResponse)
 async def get_self_learn_reviews(
     _admin: User = Depends(_require_admin),
-    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
     task_id: str = Query(""), status: str = Query(""),
     db: AsyncSession = Depends(get_db)
 ):
@@ -935,7 +1593,9 @@ async def get_self_learn_reviews(
               "reviewed_by": r.reviewed_by, "reviewed_at": r.reviewed_at or "",
               "review_comment": r.review_comment or "", "created_at": r.created_at,
               "source_ids": json.loads(r.source_ids) if r.source_ids else [],
-              "source_names": json.loads(r.source_names) if r.source_names else []}
+              "source_names": json.loads(r.source_names) if r.source_names else [],
+              "generated_data": json.loads(r.generated_data) if r.generated_data else {},
+              "original_data": json.loads(r.original_data) if r.original_data else []}
              for r in result.scalars()]
     return ApiResponse(data=paginate(items, page, page_size, total))
 
@@ -943,16 +1603,22 @@ async def get_self_learn_reviews(
 @router.get("/self-learn/materials", response_model=ApiResponse)
 async def get_self_learn_materials(
     _admin: User = Depends(_require_admin),
-    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
+    type: str = Query(""),
     db: AsyncSession = Depends(get_db)
 ):
-    total = (await db.execute(select(func.count()).select_from(SelfLearnMaterial))).scalar()
+    query = select(SelfLearnMaterial)
+    if type:
+        query = query.where(SelfLearnMaterial.type == type)
+    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar()
     result = await db.execute(
-        select(SelfLearnMaterial).order_by(SelfLearnMaterial.merged_at.desc())
+        query.order_by(SelfLearnMaterial.merged_at.desc())
         .offset((page - 1) * page_size).limit(page_size)
     )
     items = [{"id": m.id, "review_item_id": m.review_item_id, "version": m.version, "type": m.type,
-              "source_task_name": m.source_task_name, "merged_to": m.merged_to,
+              "content": json.loads(m.content) if m.content else {},
+              "source_task_id": m.source_task_id, "source_task_name": m.source_task_name,
+              "source_version": m.source_version, "merged_to": m.merged_to,
               "merged_at": m.merged_at, "merged_by": m.merged_by,
               "is_active": bool(m.is_active), "rollback_version": m.rollback_version or "",
               "fingerprint": m.fingerprint} for m in result.scalars()]
@@ -963,7 +1629,7 @@ async def get_self_learn_materials(
 @router.get("/activities", response_model=ApiResponse)
 async def get_activities(
     _admin: User = Depends(_require_admin),
-    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
     keyword: str = Query(""), status: str = Query(""), type: str = Query(""),
     db: AsyncSession = Depends(get_db)
 ):
@@ -1148,18 +1814,69 @@ async def update_risk_detection(detection_id: str, req: dict, _admin: User = Dep
     return ApiResponse(message="更新成功")
 
 
+# ==================== Risk Rules Create ====================
+@router.post("/risk-rules", response_model=ApiResponse)
+async def create_risk_rule(req: dict, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
+    import re as _re
+    pattern = (req.get("pattern") or "").strip()
+    name = (req.get("name") or "").strip()
+    if not name or not pattern:
+        raise HTTPException(status_code=400, detail="规则名称和匹配模式不能为空")
+    # 校验正则合法性，避免存入非法 pattern 导致检测时报错
+    try:
+        _re.compile(pattern)
+    except _re.error as e:
+        raise HTTPException(status_code=400, detail=f"匹配模式不是合法的正则表达式: {str(e)[:80]}")
+
+    rule = RiskRule(
+        name=name,
+        pattern=pattern,
+        level=req.get("level", "medium"),
+        fraud_type=req.get("fraud_type", "通用"),
+        intent_type=req.get("intent_type", "keyword"),
+        message=req.get("message", ""),
+        status=req.get("status", "active"),
+        hit_count=0,
+        precision=req.get("precision", 0) or 0,
+        created_at=now_str(),
+    )
+    db.add(rule)
+    await db.commit()
+    await db.refresh(rule)
+    return ApiResponse(data={"id": rule.id}, message="新增成功")
+
+
 # ==================== Risk Rules Update ====================
 @router.put("/risk-rules/{rule_id}", response_model=ApiResponse)
 async def update_risk_rule(rule_id: str, req: dict, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
+    import re as _re
     result = await db.execute(select(RiskRule).where(RiskRule.id == rule_id))
     r = result.scalar_one_or_none()
     if not r:
         raise HTTPException(status_code=404, detail="未找到")
-    for field in ["name", "pattern", "level", "fraud_type", "intent_type", "status", "precision"]:
+    # 若更新 pattern，先校验正则合法性
+    if "pattern" in req and req["pattern"]:
+        try:
+            _re.compile(req["pattern"])
+        except _re.error as e:
+            raise HTTPException(status_code=400, detail=f"匹配模式不是合法的正则表达式: {str(e)[:80]}")
+    for field in ["name", "pattern", "level", "fraud_type", "intent_type", "message", "status", "precision"]:
         if field in req:
             setattr(r, field, req[field])
     await db.commit()
     return ApiResponse(message="更新成功")
+
+
+# ==================== Risk Rules Delete ====================
+@router.delete("/risk-rules/{rule_id}", response_model=ApiResponse)
+async def delete_risk_rule(rule_id: str, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(RiskRule).where(RiskRule.id == rule_id))
+    r = result.scalar_one_or_none()
+    if not r:
+        raise HTTPException(status_code=404, detail="未找到")
+    await db.delete(r)
+    await db.commit()
+    return ApiResponse(message="已删除")
 
 
 # ==================== Model Config Test ====================
@@ -1808,38 +2525,91 @@ async def get_self_learn_task(task_id: str, _admin: User = Depends(_require_admi
                               "completed_at": t.completed_at or "", "error_message": t.error_message or ""})
 
 
+def _get_req_field(req: dict, *keys: str, default=None):
+    """从请求体中读取字段，兼容 camelCase 和 snake_case 两种命名"""
+    for k in keys:
+        if k in req:
+            return req[k]
+    return default
+
 @router.put("/self-learn/tasks/{task_id}", response_model=ApiResponse)
 async def update_self_learn_task(task_id: str, req: dict, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(SelfLearnTask).where(SelfLearnTask.id == task_id))
     t = result.scalar_one_or_none()
     if not t:
         raise HTTPException(status_code=404, detail="未找到")
-    for field in ["name", "model_id", "model_name", "source_filter", "generation_count",
-                  "temperature", "top_p", "status", "enabled", "version"]:
+    for field in ["name", "source_filter", "temperature", "top_p", "status", "version"]:
         if field in req:
             setattr(t, field, req[field])
+    # 兼容 camelCase / snake_case
+    t.model_id = _get_req_field(req, "model_id", "modelId", default=t.model_id)
+    t.model_name = _get_req_field(req, "model_name", "modelName", default=t.model_name)
+    gen_count = _get_req_field(req, "generation_count", "generationCount")
+    if gen_count is not None:
+        t.generation_count = gen_count
+    enabled_val = _get_req_field(req, "enabled")
+    if enabled_val is not None:
+        t.enabled = 1 if enabled_val else 0
     if "source_types" in req:
         t.source_types = json.dumps(req["source_types"], ensure_ascii=False)
+    elif "sourceTypes" in req:
+        t.source_types = json.dumps(req["sourceTypes"], ensure_ascii=False)
     await db.commit()
-    return ApiResponse(message="更新成功")
+    return ApiResponse(data={
+        "id": t.id, "name": t.name, "model_id": t.model_id, "model_name": t.model_name,
+        "source_types": json.loads(t.source_types) if t.source_types else [],
+        "source_filter": t.source_filter, "generation_count": t.generation_count,
+        "temperature": t.temperature, "top_p": t.top_p, "status": t.status,
+        "enabled": bool(t.enabled), "version": t.version,
+        "total_generated": t.total_generated, "total_reviewed": t.total_reviewed,
+        "total_approved": t.total_approved, "total_rejected": t.total_rejected,
+        "created_at": t.created_at, "started_at": t.started_at or "",
+        "completed_at": t.completed_at or "", "error_message": t.error_message or "",
+    }, message="更新成功")
 
 
 @router.post("/self-learn/tasks", response_model=ApiResponse)
 async def create_self_learn_task(req: dict, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
+    source_types_raw = _get_req_field(req, "source_types", "sourceTypes", default=[])
     task = SelfLearnTask(
-        name=req.get("name", "新任务"), model_id=req.get("model_id", ""),
-        model_name=req.get("model_name", ""),
-        source_types=json.dumps(req.get("source_types", []), ensure_ascii=False),
-        source_filter=req.get("source_filter", ""),
-        generation_count=req.get("generation_count", 10),
-        temperature=req.get("temperature", 0.7), top_p=req.get("top_p", 0.9),
-        status="idle", enabled=1 if req.get("enabled", True) else 0,
-        version="1.0.0", created_at=now_str(),
+        name=req.get("name", "新任务"),
+        model_id=_get_req_field(req, "model_id", "modelId", default=""),
+        model_name=_get_req_field(req, "model_name", "modelName", default=""),
+        source_types=json.dumps(source_types_raw, ensure_ascii=False),
+        source_filter=_get_req_field(req, "source_filter", "sourceFilter", default=""),
+        generation_count=_get_req_field(req, "generation_count", "generationCount", default=10),
+        temperature=_get_req_field(req, "temperature", default=0.7),
+        top_p=_get_req_field(req, "top_p", "topP", default=0.9),
+        status="idle", enabled=1 if _get_req_field(req, "enabled", default=True) else 0,
+        version=_get_req_field(req, "version", default="1.0.0"), created_at=now_str(),
     )
     db.add(task)
+    # 记录操作日志
+    db.add(OperationLog(
+        operator_id=str(_admin.id), operator_name=_admin.nickname or _admin.username,
+        action="创建学习任务", target="自我学习",
+        detail=f"创建学习任务: {task.name}, 模型: {task.model_name or '未设置'}, 类型: {json.dumps(source_types_raw, ensure_ascii=False)}, 生成数: {task.generation_count}",
+        ip="", created_at=now_str(),
+    ))
     await db.commit()
     await db.refresh(task)
-    return ApiResponse(data={"id": task.id}, message="创建成功")
+    return ApiResponse(data={
+        "id": task.id, "name": task.name, "model_id": task.model_id,
+        "model_name": task.model_name,
+        "source_types": json.loads(task.source_types) if task.source_types else [],
+        "source_filter": task.source_filter,
+        "generation_count": task.generation_count,
+        "temperature": task.temperature, "top_p": task.top_p,
+        "status": task.status, "enabled": bool(task.enabled),
+        "version": task.version,
+        "total_generated": task.total_generated,
+        "total_reviewed": task.total_reviewed,
+        "total_approved": task.total_approved,
+        "total_rejected": task.total_rejected,
+        "created_at": task.created_at,
+        "started_at": task.started_at or "",
+        "completed_at": task.completed_at or "",
+    }, message="创建成功")
 
 
 @router.post("/self-learn/tasks/{task_id}/start", response_model=ApiResponse)
@@ -1848,10 +2618,42 @@ async def start_self_learn_task(task_id: str, _admin: User = Depends(_require_ad
     t = result.scalar_one_or_none()
     if not t:
         raise HTTPException(status_code=404, detail="未找到")
+    if t.status == "running":
+        raise HTTPException(status_code=400, detail="任务已在运行中")
+    # 自动启用（支持从 completed/paused/idle 重新启动）
+    was_disabled = t.enabled != 1
+    was_restarted = t.status in ("completed", "paused")
+    if was_disabled:
+        t.enabled = 1
     t.status = "running"
     t.started_at = now_str()
+    t.error_message = ""
+    # 记录操作日志
+    action_label = "重新启动学习任务" if was_restarted else "启动学习任务"
+    db.add(OperationLog(
+        operator_id=str(_admin.id), operator_name=_admin.nickname or _admin.username,
+        action=action_label, target="自我学习",
+        detail=f"{action_label}: {t.name}, 模型: {t.model_name}, 计划生成: {t.generation_count} 条",
+        ip="", created_at=now_str(),
+    ))
     await db.commit()
-    return ApiResponse(message="任务已启动")
+
+    # 后台启动 AI 生成流程
+    from services.self_learn_service import run_self_learn_task
+    asyncio.create_task(run_self_learn_task(task_id))
+
+    msg = "任务已重新启动" if was_restarted else "任务已启动"
+    return ApiResponse(data={
+        "id": t.id, "name": t.name, "model_id": t.model_id, "model_name": t.model_name,
+        "source_types": json.loads(t.source_types) if t.source_types else [],
+        "source_filter": t.source_filter, "generation_count": t.generation_count,
+        "temperature": t.temperature, "top_p": t.top_p, "status": t.status,
+        "enabled": bool(t.enabled), "version": t.version,
+        "total_generated": t.total_generated, "total_reviewed": t.total_reviewed,
+        "total_approved": t.total_approved, "total_rejected": t.total_rejected,
+        "created_at": t.created_at, "started_at": t.started_at or "",
+        "completed_at": t.completed_at or "", "error_message": t.error_message or "",
+    }, message=msg)
 
 
 @router.post("/self-learn/tasks/{task_id}/stop", response_model=ApiResponse)
@@ -1860,9 +2662,113 @@ async def stop_self_learn_task(task_id: str, _admin: User = Depends(_require_adm
     t = result.scalar_one_or_none()
     if not t:
         raise HTTPException(status_code=404, detail="未找到")
+    if t.status != "running":
+        raise HTTPException(status_code=400, detail="任务不在运行中")
     t.status = "paused"
+    db.add(OperationLog(
+        operator_id=str(_admin.id), operator_name=_admin.nickname or _admin.username,
+        action="暂停学习任务", target="自我学习",
+        detail=f"暂停学习任务: {t.name}, 已生成: {t.total_generated} 条",
+        ip="", created_at=now_str(),
+    ))
     await db.commit()
-    return ApiResponse(message="任务已停止")
+    return ApiResponse(data={
+        "id": t.id, "name": t.name, "model_id": t.model_id, "model_name": t.model_name,
+        "source_types": json.loads(t.source_types) if t.source_types else [],
+        "source_filter": t.source_filter, "generation_count": t.generation_count,
+        "temperature": t.temperature, "top_p": t.top_p, "status": t.status,
+        "enabled": bool(t.enabled), "version": t.version,
+        "total_generated": t.total_generated, "total_reviewed": t.total_reviewed,
+        "total_approved": t.total_approved, "total_rejected": t.total_rejected,
+        "created_at": t.created_at, "started_at": t.started_at or "",
+        "completed_at": t.completed_at or "", "error_message": t.error_message or "",
+    }, message="任务已停止")
+
+
+@router.delete("/self-learn/tasks/{task_id}", response_model=ApiResponse)
+async def delete_self_learn_task(task_id: str, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
+    """删除学习任务（同时删除关联的审核项和素材）"""
+    result = await db.execute(select(SelfLearnTask).where(SelfLearnTask.id == task_id))
+    t = result.scalar_one_or_none()
+    if not t:
+        raise HTTPException(status_code=404, detail="未找到")
+    # 删除关联的审核项
+    await db.execute(delete(SelfLearnReview).where(SelfLearnReview.task_id == task_id))
+    # 删除关联的素材（通过 source_task_id 匹配）
+    await db.execute(delete(SelfLearnMaterial).where(SelfLearnMaterial.source_task_id == task_id))
+    # 记录操作日志
+    db.add(OperationLog(
+        operator_id=str(_admin.id), operator_name=_admin.nickname or _admin.username,
+        action="删除学习任务", target="自我学习",
+        detail=f"删除学习任务: {t.name}, 已生成: {t.total_generated}, 已入库: {t.total_approved}",
+        ip="", created_at=now_str(),
+    ))
+    await db.delete(t)
+    await db.commit()
+    return ApiResponse(message="任务及关联数据已删除")
+
+
+@router.put("/self-learn/reviews/batch", response_model=ApiResponse)
+async def batch_review_self_learn_items(req: BatchReviewRequest, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
+    """批量审核：对多条审核记录批量通过/驳回。"""
+    review_ids = req.review_ids
+    new_status = req.status
+    comment = req.review_comment
+
+    if not review_ids or len(review_ids) == 0:
+        raise HTTPException(status_code=400, detail="请提供要审核的记录 ID 列表")
+    if len(review_ids) > 200:
+        raise HTTPException(status_code=400, detail="单次最多批量处理 200 条")
+    if new_status not in ("approved", "rejected"):
+        raise HTTPException(status_code=400, detail="批量审核状态必须为 approved 或 rejected")
+
+    # 查询所有待审核项
+    result = await db.execute(
+        select(SelfLearnReview).where(
+            SelfLearnReview.id.in_(review_ids),
+            SelfLearnReview.status == "pending",
+        )
+    )
+    pending_reviews = result.scalars().all()
+
+    if not pending_reviews:
+        raise HTTPException(status_code=400, detail="所选记录中无待审核项（可能已全部处理过）")
+
+    processed: list[dict] = []
+    failed: list[dict] = []
+    pending_ids = {r.id for r in pending_reviews}
+    skipped_ids = [rid for rid in review_ids if rid not in pending_ids]
+
+    for r in pending_reviews:
+        try:
+            item_result = await _process_single_review(r, new_status, comment, _admin, db)
+            await db.commit()  # 每条审核独立提交
+            processed.append(item_result)
+        except Exception as e:
+            logging.getLogger(__name__).warning(f"批量审核单条失败 id={r.id}, status={new_status}: {e}")
+            await db.rollback()  # 只回滚当前这条，不影响已提交的
+            failed.append({"id": r.id, "error": str(e)})
+
+    # 注意：成功的已在循环中逐条 commit，最后一条失败时不需要额外 commit
+
+    status_label = {"approved": "通过", "rejected": "驳回"}.get(new_status, new_status)
+    success_count = len(processed)
+    skip_count = len(skipped_ids)
+    fail_count = len(failed)
+
+    msg_parts = [f"批量审核{status_label}完成：{success_count} 条生效"]
+    if skip_count > 0:
+        msg_parts.append(f"{skip_count} 条跳过（已处理过）")
+    if fail_count > 0:
+        msg_parts.append(f"{fail_count} 条失败")
+
+    return ApiResponse(data={
+        "success_count": success_count,
+        "skip_count": skip_count,
+        "fail_count": fail_count,
+        "items": processed,
+        "failed_items": failed,
+    }, message="，".join(msg_parts))
 
 
 @router.put("/self-learn/reviews/{review_id}", response_model=ApiResponse)
@@ -1871,14 +2777,144 @@ async def review_self_learn_item(review_id: str, req: dict, _admin: User = Depen
     r = result.scalar_one_or_none()
     if not r:
         raise HTTPException(status_code=404, detail="未找到")
-    if "status" in req:
-        r.status = req["status"]
-    if "review_comment" in req:
-        r.review_comment = req["review_comment"]
-    r.reviewed_at = now_str()
-    r.reviewed_by = str(_admin.id)
+    new_status = req.get("status", "")
+    if new_status not in ("approved", "rejected", "modified"):
+        raise HTTPException(status_code=400, detail="审核状态必须为 approved/rejected/modified")
+    if r.status != "pending":
+        raise HTTPException(status_code=400, detail="该审核项已处理过，不能重复审核")
+    comment = req.get("review_comment", "")
+    result_data = await _process_single_review(r, new_status, comment, _admin, db)
     await db.commit()
-    return ApiResponse(message="审核完成")
+    return ApiResponse(data=result_data, message="审核完成")
+
+
+async def _merge_material_to_target(generated_data: dict, generated_type: str, merged_by: str, db: AsyncSession) -> str | None:
+    """将审核通过的素材合并到实际业务表中。
+    返回目标表名（如 'fraud_cases'），失败返回 None。"""
+    try:
+        if generated_type == "fraud_case":
+            fraud_type_id = str(generated_data.get("fraud_type_id", ""))
+            target = FraudCase(
+                title=str(generated_data.get("title", "AI生成案例"))[:200],
+                summary=str(generated_data.get("summary", ""))[:65535],
+                loss=str(generated_data.get("loss", ""))[:100],
+                fraud_type_id=fraud_type_id,
+                created_at=now_str(),
+            )
+            db.add(target)
+            logging.getLogger(__name__).info(f"素材合并到 fraud_cases: title={target.title[:30]}, merged_by={merged_by}")
+            return "fraud_cases"
+
+        elif generated_type == "script":
+            script_text = str(generated_data.get("script", generated_data.get("content", json.dumps(generated_data, ensure_ascii=False))))
+            target = KnowledgeArticle(
+                title=str(generated_data.get("title", "AI生成反诈话术"))[:200],
+                content=script_text[:65535],
+                category="tips",
+                status="active",
+                created_at=now_str(),
+                updated_at=now_str(),
+            )
+            db.add(target)
+            logging.getLogger(__name__).info(f"素材合并到 knowledge_articles(话术): title={target.title[:30]}, merged_by={merged_by}")
+            return "knowledge_articles"
+
+        elif generated_type == "risk_rule":
+            target = RiskRule(
+                name=str(generated_data.get("name", "AI生成规则"))[:100],
+                pattern=str(generated_data.get("pattern", ""))[:65535],
+                level=str(generated_data.get("level", generated_data.get("risk_level", "medium")))[:20],
+                fraud_type=str(generated_data.get("fraud_type", ""))[:100],
+                intent_type=str(generated_data.get("intent_type", "pattern"))[:20],
+                message=str(generated_data.get("message", ""))[:65535],
+                status="active",
+                hit_count=0,
+                precision=0,
+                created_at=now_str(),
+            )
+            db.add(target)
+            logging.getLogger(__name__).info(f"素材合并到 risk_rules: name={target.name[:30]}, merged_by={merged_by}")
+            return "risk_rules"
+
+        elif generated_type == "knowledge":
+            target = KnowledgeArticle(
+                title=str(generated_data.get("title", "AI生成知识"))[:200],
+                content=str(generated_data.get("content", json.dumps(generated_data, ensure_ascii=False)))[:65535],
+                category=str(generated_data.get("category", "tips"))[:50],
+                fraud_type_id=str(generated_data.get("fraud_type_id", "")),
+                status="active",
+                created_at=now_str(),
+                updated_at=now_str(),
+            )
+            db.add(target)
+            logging.getLogger(__name__).info(f"素材合并到 knowledge_articles(知识): title={target.title[:30]}, merged_by={merged_by}")
+            return "knowledge_articles"
+
+    except Exception as exc:
+        logging.getLogger(__name__).warning(f"素材合并失败 type={generated_type}: {exc}")
+        return None
+
+
+async def _process_single_review(r: SelfLearnReview, new_status: str, comment: str, admin: User, db: AsyncSession) -> dict:
+    """处理单个审核项（共用逻辑）：更新状态、计算、创建素材、记录日志。
+    调用方负责 commit。返回处理结果 dict。"""
+    r.status = new_status
+    r.review_comment = comment
+    r.reviewed_at = now_str()
+    r.reviewed_by = str(admin.id)
+
+    merge_result: str | None = None
+
+    # 更新任务计数
+    task_result = await db.execute(select(SelfLearnTask).where(SelfLearnTask.id == r.task_id))
+    task = task_result.scalar_one_or_none()
+    if task:
+        task.total_reviewed += 1
+        if new_status == "approved":
+            task.total_approved += 1
+            data_str = (r.generated_data or "") if isinstance(r.generated_data, str) else str(r.generated_data or "")
+            fingerprint = hashlib.md5(data_str.encode()).hexdigest()[:12] if data_str else ""
+            logging.getLogger(__name__).info(f"审核通过创建素材: review_id={r.id}, type={r.generated_type}, task={r.task_name}")
+            material = SelfLearnMaterial(
+                review_item_id=r.id, version=r.version, type=r.generated_type,
+                content=data_str or "{}",
+                source_task_id=r.task_id, source_task_name=r.task_name,
+                source_version=r.version,
+                merged_to={"fraud_case": "fraud_case_library", "script": "knowledge_base",
+                           "risk_rule": "risk_rule_engine", "knowledge": "knowledge_base"}.get(r.generated_type, "knowledge_base"),
+                merged_at=now_str(), merged_by=admin.nickname or admin.username,
+                is_active=1, fingerprint=fingerprint,
+            )
+            db.add(material)
+
+            # 同时合并到实际业务表
+            try:
+                generated = json.loads(data_str) if data_str else {}
+            except json.JSONDecodeError:
+                generated = {"raw_content": data_str, "type": r.generated_type}
+            merge_result = await _merge_material_to_target(
+                generated, r.generated_type,
+                admin.nickname or admin.username, db,
+            )
+        elif new_status == "rejected":
+            task.total_rejected += 1
+
+    # 记录操作日志
+    status_label = {"approved": "通过", "rejected": "驳回", "modified": "修改"}.get(new_status, new_status)
+    log_detail = f"审核{status_label} {r.generated_type} 类生成内容: {r.task_name}, AI评分: {r.ai_score}"
+    if merge_result:
+        log_detail += f", 已合并至 {merge_result}"
+    db.add(OperationLog(
+        operator_id=str(admin.id), operator_name=admin.nickname or admin.username,
+        action=f"审核{status_label}", target="自我学习",
+        detail=log_detail,
+        ip="", created_at=now_str(),
+    ))
+
+    result_dict = {"id": r.id, "status": new_status, "reviewed_by": admin.nickname or admin.username, "reviewed_at": r.reviewed_at}
+    if merge_result:
+        result_dict["merged_to"] = merge_result
+    return result_dict
 
 
 @router.post("/self-learn/materials/{material_id}/rollback", response_model=ApiResponse)
@@ -1969,3 +3005,235 @@ async def get_admin_user_detail(user_id: str, _admin: User = Depends(_require_ad
                               "points": u.points, "level": u.level, "phone": u.phone, "email": u.email,
                               "has_password": bool(u.password_hash),
                               "created_at": u.created_at, "last_login_at": u.last_login_at})
+
+
+# ==================== Prizes (积分商城奖品管理) ====================
+
+@router.get("/prizes", response_model=ApiResponse)
+async def get_prizes(
+    _admin: User = Depends(_require_admin),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
+    keyword: str = Query(""), category: str = Query(""), status: str = Query(""),
+    db: AsyncSession = Depends(get_db)
+):
+    query = select(Prize)
+    if keyword:
+        query = query.where(Prize.name.contains(keyword))
+    if category:
+        query = query.where(Prize.category == category)
+    if status:
+        query = query.where(Prize.status == status)
+    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar()
+    result = await db.execute(
+        query.order_by(Prize.sort_order.asc()).offset((page - 1) * page_size).limit(page_size)
+    )
+    items = [{"id": p.id, "name": p.name, "description": p.description, "emoji": p.emoji,
+              "image": p.image, "points_required": p.points_required, "stock": p.stock,
+              "exchanged_count": p.exchanged_count, "category": p.category, "status": p.status,
+              "sort_order": p.sort_order, "created_at": p.created_at, "updated_at": p.updated_at}
+             for p in result.scalars()]
+    return ApiResponse(data=paginate(items, page, page_size, total))
+
+
+@router.post("/prizes", response_model=ApiResponse)
+async def create_prize(req: dict, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
+    """创建奖品"""
+    prize = Prize(
+        name=req.get("name", ""),
+        description=req.get("description", ""),
+        emoji=req.get("emoji", "🎁"),
+        image=req.get("image", ""),
+        points_required=req.get("points_required", 100),
+        stock=req.get("stock", 0),
+        category=req.get("category", "other"),
+        status=req.get("status", "active"),
+        sort_order=req.get("sort_order", 0),
+        created_at=now_str(),
+        updated_at=now_str(),
+    )
+    db.add(prize)
+    await db.commit()
+    await db.refresh(prize)
+    return ApiResponse(data={"id": prize.id}, message="创建成功")
+
+
+@router.put("/prizes/{prize_id}", response_model=ApiResponse)
+async def update_prize(prize_id: str, req: dict, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
+    """更新奖品"""
+    result = await db.execute(select(Prize).where(Prize.id == prize_id))
+    p = result.scalar_one_or_none()
+    if not p:
+        raise HTTPException(status_code=404, detail="未找到")
+    for field in ["name", "description", "emoji", "image", "points_required",
+                  "stock", "category", "status", "sort_order"]:
+        if field in req:
+            setattr(p, field, req[field])
+    p.updated_at = now_str()
+    await db.commit()
+    return ApiResponse(message="更新成功")
+
+
+@router.delete("/prizes/{prize_id}", response_model=ApiResponse)
+async def delete_prize(prize_id: str, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
+    """删除奖品"""
+    await db.execute(delete(Prize).where(Prize.id == prize_id))
+    await db.commit()
+    return ApiResponse(message="已删除")
+
+
+# ==================== Exchange Records (兑换记录管理) ====================
+
+@router.get("/exchange-records", response_model=ApiResponse)
+async def get_exchange_records(
+    _admin: User = Depends(_require_admin),
+    page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10000),
+    keyword: str = Query(""), status: str = Query(""),
+    db: AsyncSession = Depends(get_db)
+):
+    query = select(ExchangeRecord)
+    if keyword:
+        query = query.where(ExchangeRecord.prize_name.contains(keyword))
+    if status:
+        query = query.where(ExchangeRecord.status == status)
+    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar()
+    result = await db.execute(
+        query.order_by(ExchangeRecord.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
+    )
+    items = []
+    for r in result.scalars():
+        user = (await db.execute(select(User).where(User.id == r.user_id))).scalar_one_or_none()
+        items.append({"id": r.id, "user_id": r.user_id,
+                      "username": user.nickname or user.username if user else "",
+                      "prize_id": r.prize_id, "prize_name": r.prize_name, "prize_emoji": r.prize_emoji,
+                      "points_spent": r.points_spent, "status": r.status,
+                      "created_at": r.created_at, "processed_at": r.processed_at or ""})
+    return ApiResponse(data=paginate(items, page, page_size, total))
+
+
+@router.put("/exchange-records/{record_id}", response_model=ApiResponse)
+async def update_exchange_record(record_id: str, req: dict, _admin: User = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
+    """更新兑换记录状态"""
+    result = await db.execute(select(ExchangeRecord).where(ExchangeRecord.id == record_id))
+    r = result.scalar_one_or_none()
+    if not r:
+        raise HTTPException(status_code=404, detail="未找到")
+    if "status" in req:
+        r.status = req["status"]
+    r.processed_at = now_str()
+    await db.commit()
+    return ApiResponse(message="更新成功")
+
+
+# ==================== AI 引擎实时状态 ====================
+
+@router.get("/ai-engine-status", response_model=ApiResponse)
+async def get_ai_engine_status(
+    _admin: User = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """返回 AI 反诈引擎实时状态（首页概览 + 侧边栏小卡片）"""
+    today_str = _date_prefix(datetime.now(timezone.utc))
+
+    # ---- AI 模型在线状态 ----
+    connected_count = (await db.execute(
+        select(func.count()).select_from(ModelConfig).where(ModelConfig.status == "connected")
+    )).scalar()
+    total_models = (await db.execute(
+        select(func.count()).select_from(ModelConfig)
+    )).scalar()
+    is_online = connected_count > 0
+
+    # ---- 今日 API 请求 & Token 用量 ----
+    today_api_requests = await _count_like(db, ModelCallLog, ModelCallLog.created_at, today_str)
+
+    today_token_used_result = await db.execute(
+        select(func.sum(ModelCallLog.tokens_used))
+        .where(ModelCallLog.created_at.like(f"{today_str}%"))
+    )
+    today_token_used = today_token_used_result.scalar() or 0
+
+    # 月度 token 上限（可从系统设置读取，默认 100 万）
+    token_limit_setting = await db.execute(
+        select(SystemSetting).where(SystemSetting.key == "ai_token_monthly_limit")
+    )
+    token_limit_row = token_limit_setting.scalar_one_or_none()
+    token_limit = int(token_limit_row.value) if token_limit_row else 1_000_000
+
+    # 本月 token 用量
+    month_prefix = datetime.now(timezone.utc).strftime("%Y-%m")
+    month_token_used_result = await db.execute(
+        select(func.sum(ModelCallLog.tokens_used))
+        .where(ModelCallLog.created_at.like(f"{month_prefix}%"))
+    )
+    month_token_used = month_token_used_result.scalar() or 0
+    token_usage_percent = round(min(month_token_used / token_limit * 100, 100), 1)
+
+    # ---- 平均响应延迟 (ms) ----
+    today_avg_result = await db.execute(
+        select(func.avg(ModelCallLog.response_time))
+        .where(ModelCallLog.created_at.like(f"{today_str}%"))
+    )
+    avg_response_time = round((today_avg_result.scalar() or 0), 0)
+
+    # ---- 活跃对话数 ----
+    active_conversations = (await db.execute(
+        select(func.count()).select_from(ChatSession)
+        .where(ChatSession.ended_at == "")
+    )).scalar()
+
+    # ---- 成功率 ----
+    today_total_calls = await _count_like(db, ModelCallLog, ModelCallLog.created_at, today_str)
+    today_success_calls = (await db.execute(
+        select(func.count()).select_from(ModelCallLog)
+        .where(ModelCallLog.created_at.like(f"{today_str}%"), ModelCallLog.success == 1)
+    )).scalar()
+    success_rate = round((today_success_calls / today_total_calls * 100), 1) if today_total_calls > 0 else 100.0
+
+    # ---- 规则引擎数 ----
+    rule_engine_count = (await db.execute(
+        select(func.count()).select_from(RiskRule).where(RiskRule.status == "active")
+    )).scalar()
+
+    # ---- 知识库文档更新状态 ----
+    latest_article_result = await db.execute(
+        select(KnowledgeArticle.updated_at)
+        .where(KnowledgeArticle.status == "published")
+        .order_by(KnowledgeArticle.updated_at.desc())
+        .limit(1)
+    )
+    latest_article_date = latest_article_result.scalar_one_or_none()
+    knowledge_update_date = latest_article_date or "暂无数据"
+
+    # ---- 系统整体状态 ----
+    if connected_count == total_models and total_models > 0:
+        system_status = "online"
+    elif connected_count > 0:
+        system_status = "degraded"
+    else:
+        system_status = "offline"
+
+    # ---- AI 引擎负载 (%): 活跃对话占比 ----
+    engine_load_percent = round(min(
+        (active_conversations / max(total_models * 50, 1)) * 100, 100
+    ), 1)
+
+    # ---- 活跃用户数 ----
+    active_users = await _count_like(db, User, User.last_login_at, today_str)
+
+    return ApiResponse(data={
+        "is_online": is_online,
+        "version": "v1.0.0",
+        "avg_response_time": int(avg_response_time),
+        "active_conversations": active_conversations,
+        "token_usage_today": today_token_used,
+        "token_usage_month": month_token_used,
+        "token_limit": token_limit,
+        "token_usage_percent": token_usage_percent,
+        "success_rate": success_rate,
+        "rule_engine_count": rule_engine_count,
+        "knowledge_update_date": knowledge_update_date,
+        "today_api_requests": today_api_requests,
+        "system_status": system_status,
+        "engine_load_percent": engine_load_percent,
+        "active_users": active_users,
+    })

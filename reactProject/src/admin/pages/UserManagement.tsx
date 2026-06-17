@@ -5,12 +5,13 @@ import {
   Table, TableHead, TableBody, TableRow, TableCell, TableContainer,
   TablePagination, TextField, InputAdornment, Tooltip, Button,
   Avatar, LinearProgress, Paper, FormControl, InputLabel, Select, MenuItem,
-  Dialog, DialogTitle, DialogContent, DialogActions, Snackbar, Alert,
+  Dialog, DialogTitle, DialogContent, DialogActions,
 } from '@mui/material';
 import { Search, Eye, Edit2, Ban, UserCheck, Users, Award, Shield, UserPlus, Phone, Mail } from 'lucide-react';
 import type { AdminUser, PaginatedResult } from '../mock/types';
 import { getAdminUsers } from '../mock/api';
 import { api, endpoints } from '../../shared/services/apiService';
+import { useAdminToast, AdminSnackbar, LoadingState, ErrorState } from '../components';
 
 const roleConfig: Record<string, { label: string; color: any }> = {
   super_admin: { label: '超级管理员', color: 'error' },
@@ -49,14 +50,12 @@ export default function UserManagement() {
   const [editPhone, setEditPhone] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [saving, setSaving] = useState(false);
-  const [toast, setToast] = useState<{ open: boolean; message: string; severity: 'success' | 'info' | 'warning' | 'error' }>({ open: false, message: '', severity: 'info' });
-
-  const showToast = (message: string, severity: 'success' | 'info' | 'warning' | 'error' = 'info') => {
-    setToast({ open: true, message, severity });
-  };
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const { toast, showToast, hideToast } = useAdminToast();
 
   const fetchData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const filters: Record<string, any> = {};
       if (filterRole) filters.role = filterRole;
@@ -66,7 +65,7 @@ export default function UserManagement() {
       const res = await getAdminUsers(page + 1, pageSize, Object.keys(filters).length ? filters : undefined);
       setData(res);
     } catch {
-      showToast('获取用户列表失败', 'error');
+      setLoadError('用户列表加载失败，请检查网络连接后重试');
     } finally {
       setLoading(false);
     }
@@ -141,9 +140,9 @@ export default function UserManagement() {
     }
   }
 
-  if (!data) {
-    return <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}><LinearProgress sx={{ width: 200 }} /></Box>;
-  }
+  if (loading && !data) return <LoadingState variant="circular" text="正在加载用户列表…" />;
+  if (loadError) return <ErrorState message={loadError} onRetry={fetchData} />;
+  if (!data) return null;
 
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>
@@ -217,6 +216,7 @@ export default function UserManagement() {
           <Table size="small">
             <TableHead>
               <TableRow>
+                <TableCell sx={{ fontWeight: 600 }}>ID</TableCell>
                 <TableCell sx={{ fontWeight: 600 }}>用户</TableCell>
                 <TableCell sx={{ fontWeight: 600 }}>角色</TableCell>
                 <TableCell sx={{ fontWeight: 600 }}>手机号</TableCell>
@@ -229,13 +229,16 @@ export default function UserManagement() {
             </TableHead>
             <TableBody>
               {loading ? (
-                <TableRow><TableCell colSpan={8} align="center"><LinearProgress /></TableCell></TableRow>
+                <TableRow><TableCell colSpan={9} align="center"><LinearProgress /></TableCell></TableRow>
               ) : data.list.length === 0 ? (
-                <TableRow><TableCell colSpan={8} align="center"><Typography variant="body2" color="text.secondary" py={4}>暂无数据</Typography></TableCell></TableRow>
+                <TableRow><TableCell colSpan={9} align="center"><Typography variant="body2" color="text.secondary" py={4}>暂无数据</Typography></TableCell></TableRow>
               ) : data.list.map(user => {
                 const rc = getUserRoleDisplay(user);
                 return (
                   <TableRow key={user.id} hover>
+                    <TableCell>
+                      <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>{user.id}</Typography>
+                    </TableCell>
                     <TableCell>
                       <Stack direction="row" spacing={1.5} alignItems="center">
                         <Avatar src={user.avatar} sx={{ width: 36, height: 36 }} />
@@ -323,6 +326,7 @@ export default function UserManagement() {
                   <Avatar src={selected.avatar} sx={{ width: 80, height: 80 }} />
                   <Typography variant="h6" fontWeight={700}>{selected.nickname || '-'}</Typography>
                   <Typography variant="body2" color="text.secondary">@{selected.username}</Typography>
+                  <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>ID: {selected.id}</Typography>
                   <Box sx={{ width: '100%', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1.5 }}>
                     <Paper variant="outlined" sx={{ p: 1.5, textAlign: 'center' }}>
                       <Typography variant="caption" color="text.secondary">角色</Typography>
@@ -415,17 +419,7 @@ export default function UserManagement() {
           </DialogActions>
         </Dialog>
 
-        {/* Toast */}
-        <Snackbar
-          open={toast.open}
-          autoHideDuration={3000}
-          onClose={() => setToast(t => ({ ...t, open: false }))}
-          anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
-        >
-          <Alert onClose={() => setToast(t => ({ ...t, open: false }))} severity={toast.severity} variant="filled" sx={{ width: '100%' }}>
-            {toast.message}
-          </Alert>
-        </Snackbar>
+        <AdminSnackbar toast={toast} onClose={hideToast} />
       </Stack>
     </motion.div>
   );

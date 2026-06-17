@@ -5,6 +5,7 @@ import {
   Bell, ChevronDown, Zap, Bot, BrainCircuit, ShieldCheck,
   Target, Trophy, Medal, BarChart3, Sun, Moon,
   Menu, X, ChevronRight, Star, Sparkles, CheckCheck, Trash2, Info, AlertTriangle,
+  ExternalLink, Clock, Tag, Radio,
 } from 'lucide-react';
 import { useAppStore } from '../../store/appStore';
 import { useTheme } from '../../store/themeStore';
@@ -12,6 +13,7 @@ import {
   fetchNotifications, fetchUnreadCount, markAsRead, markAllAsRead,
   deleteNotification, onNotificationsChange, type NotificationItem,
 } from '../../../shared/services/notificationCenter';
+import InviteDialog from '../pages/InviteDialog';
 
 const sidebarItems = [
   { to: '/', label: '首页', icon: Home },
@@ -19,6 +21,7 @@ const sidebarItems = [
   { to: '/knowledge', label: '知识库', icon: BookOpen },
   { to: '/scenarios', label: '情景模拟', icon: Gamepad2, badge: 'HOT' },
   { to: '/report', label: '反诈网关', icon: ShieldCheck },
+  { to: '/exchange', label: '积分兑换', icon: Sparkles, badge: 'NEW' },
   { to: '/tasks', label: '任务中心', icon: Target },
   { to: '/profile', label: '我的积分', icon: Zap },
   { to: '/badges', label: '勋章墙', icon: Medal },
@@ -39,6 +42,7 @@ const mobileTabItems = [
   { to: '/chat', label: '助手', icon: MessageCircle },
   { to: '/knowledge', label: '知识库', icon: BookOpen },
   { to: '/scenarios', label: '闯关', icon: Gamepad2 },
+  { to: '/exchange', label: '兑换', icon: Sparkles },
   { to: '/report', label: '举报', icon: Flag },
   { to: '/profile', label: '我的', icon: Medal },
 ];
@@ -50,6 +54,7 @@ export default function Root() {
   const isDark = theme === 'dark';
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [inviteDialogOpen, setInviteDialogOpen] = useState(false);
 
   // Close mobile menu on route change
   useEffect(() => {
@@ -60,6 +65,23 @@ export default function Root() {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [detailNotif, setDetailNotif] = useState<NotificationItem | null>(null);
+
+  const formatTime = (t: string) => {
+    try {
+      return new Date(t).toLocaleString('zh-CN', {
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit',
+      });
+    } catch { return t; }
+  };
+
+  const typeLabel: Record<string, string> = {
+    info: '信息', warning: '警告', error: '错误', success: '成功', alert: '紧急',
+  };
+  const sourceLabel: Record<string, string> = {
+    system: '系统通知', risk: '风险检测', report: '举报反馈', activity: '活动通知', admin: '管理员',
+  };
 
   const refreshNotifs = useCallback(async () => {
     const [listResult, count] = await Promise.all([
@@ -199,6 +221,7 @@ export default function Root() {
 
           {/* CTA */}
           <button
+            onClick={() => setInviteDialogOpen(true)}
             className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-semibold text-white transition-all duration-200 hover:scale-[1.02] hover:shadow-lg ${collapsed ? 'px-2' : 'px-3'}`}
             style={{ background: 'var(--primary-gradient)' }}
           >
@@ -327,12 +350,15 @@ export default function Root() {
                   ) : notifications.map(n => (
                     <div
                       key={n.id}
-                      className="flex items-start gap-2.5 px-4 py-2.5 transition-all hover:opacity-80"
+                      className="flex items-start gap-2.5 px-4 py-2.5 transition-all hover:opacity-80 cursor-pointer"
                       style={{
                         background: n.read ? 'transparent' : 'rgba(79,110,247,0.04)',
                         borderBottom: '1px solid var(--border)',
                       }}
-                      onClick={async () => { if (!n.read) { await markAsRead(n.id); await refreshNotifs(); } if (n.link) navigate(n.link); }}
+                      onClick={async () => {
+                        if (!n.read) { await markAsRead(n.id); await refreshNotifs(); }
+                        setDetailNotif(n);
+                      }}
                     >
                       <div className="mt-0.5 flex-shrink-0">{notifIcon(n.type)}</div>
                       <div className="flex-1 min-w-0">
@@ -349,6 +375,119 @@ export default function Root() {
                   ))}
                 </div>
               </div>
+            )}
+
+            {/* Notification detail modal */}
+            {detailNotif && (
+              <>
+                <div
+                  className="fixed inset-0 z-[200] bg-black/40 backdrop-blur-sm"
+                  onClick={() => setDetailNotif(null)}
+                />
+                <div
+                  className="fixed inset-0 z-[201] flex items-center justify-center p-4"
+                  onClick={() => setDetailNotif(null)}
+                >
+                  <div
+                    className="w-full max-w-md rounded-2xl shadow-2xl overflow-hidden animate-fade-in-up"
+                    style={{ background: 'var(--card)', border: '1px solid var(--border)' }}
+                    onClick={e => e.stopPropagation()}
+                  >
+                    {/* Header */}
+                    <div
+                      className="flex items-center gap-3 px-5 py-4"
+                      style={{ borderBottom: '1px solid var(--border)' }}
+                    >
+                      <div className="flex-shrink-0">{notifIcon(detailNotif.type)}</div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-semibold" style={{ color: 'var(--foreground)' }}>
+                          {detailNotif.title}
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => setDetailNotif(null)}
+                        className="w-7 h-7 rounded-lg flex items-center justify-center hover:opacity-70 flex-shrink-0"
+                        style={{ color: 'var(--muted-foreground)' }}
+                      >
+                        <X size={16} />
+                      </button>
+                    </div>
+
+                    {/* Metadata */}
+                    <div className="px-5 py-3 space-y-2" style={{ borderBottom: '1px solid var(--border)' }}>
+                      <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
+                        <Tag size={12} />
+                        <span
+                          className="px-1.5 py-0.5 rounded text-[10px] font-medium text-white"
+                          style={{
+                            background:
+                              detailNotif.type === 'alert' ? '#ef4444' :
+                              detailNotif.type === 'warning' ? '#f59e0b' :
+                              detailNotif.type === 'error' ? '#ef4444' :
+                              detailNotif.type === 'success' ? '#10b981' : 'var(--primary)',
+                          }}
+                        >
+                          {typeLabel[detailNotif.type] || detailNotif.type}
+                        </span>
+                        <span className="mx-1">·</span>
+                        <Radio size={12} />
+                        <span>{sourceLabel[detailNotif.source] || detailNotif.source}</span>
+                      </div>
+                      <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
+                        <Clock size={12} />
+                        <span>{formatTime(detailNotif.createdAt)}</span>
+                      </div>
+                    </div>
+
+                    {/* Content */}
+                    <div className="px-5 py-4 max-h-60 overflow-y-auto">
+                      <p className="text-sm leading-relaxed whitespace-pre-wrap" style={{ color: 'var(--foreground)' }}>
+                        {detailNotif.content || '暂无详细内容'}
+                      </p>
+                    </div>
+
+                    {/* Actions */}
+                    <div
+                      className="flex items-center gap-2 px-5 py-3"
+                      style={{ borderTop: '1px solid var(--border)' }}
+                    >
+                      <button
+                        onClick={async () => {
+                          await deleteNotification(detailNotif.id);
+                          setDetailNotif(null);
+                          await refreshNotifs();
+                        }}
+                        className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-all hover:opacity-80"
+                        style={{ color: '#ef4444', background: 'rgba(239,68,68,0.08)' }}
+                      >
+                        <Trash2 size={13} />
+                        删除
+                      </button>
+                      <div className="flex-1" />
+                      {detailNotif.link && (
+                        <button
+                          onClick={() => {
+                            setDetailNotif(null);
+                            navigate(detailNotif.link!);
+                          }}
+                          className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white transition-all hover:scale-[1.02]"
+                          style={{ background: 'var(--primary-gradient)' }}
+                        >
+                          <ExternalLink size={13} />
+                          查看详情
+                        </button>
+                      )}
+                      <button
+                        onClick={() => setDetailNotif(null)}
+                        className="px-4 py-2 rounded-lg text-xs font-medium transition-all hover:opacity-80"
+                        style={{ color: 'var(--muted-foreground)', background: 'var(--muted)' }}
+                      >
+                        关闭
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </>
             )}
 
             {/* User avatar - desktop */}
@@ -501,6 +640,7 @@ export default function Root() {
                 {isDark ? '浅色模式' : '深色模式'}
               </button>
               <button
+                onClick={() => { setInviteDialogOpen(true); setMobileMenuOpen(false); }}
                 className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-semibold text-white"
                 style={{ background: 'var(--primary-gradient)' }}
               >
@@ -511,6 +651,8 @@ export default function Root() {
           </div>
         </div>
       )}
+      {/* 邀请好友弹窗 */}
+      <InviteDialog isOpen={inviteDialogOpen} onClose={() => setInviteDialogOpen(false)} />
     </div>
   );
 }

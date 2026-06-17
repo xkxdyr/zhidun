@@ -9,8 +9,9 @@ import {
 } from '@mui/material';
 import { Eye, MessageSquare, AlertTriangle, Shield, Clock, Search, Image, Mic, FileText, Download } from 'lucide-react';
 import type { ChatSession, PaginatedResult, ChatMessageRecord } from '../mock/types';
-import { getChatSessions, getChatSessionStats, getChatSessionMessages } from '../mock/api';
+import { getChatSessions, getChatSessionStats, getChatSessionMessages, exportChatSessions } from '../mock/api';
 import type { ChatSessionStats } from '../mock/api';
+import { useAdminToast, AdminSnackbar, LoadingState, ErrorState } from '../components';
 
 export default function ChatManagement() {
   const [data, setData] = useState<PaginatedResult<ChatSession> | null>(null);
@@ -24,14 +25,21 @@ export default function ChatManagement() {
   const [selectedSession, setSelectedSession] = useState<ChatSession | null>(null);
   const [detailMessages, setDetailMessages] = useState<ChatMessageRecord[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const { toast, showToast, hideToast } = useAdminToast();
 
   useEffect(() => {
     setLoading(true);
+    setLoadError(null);
     const filters: Record<string, any> = {};
     if (filterRisk) filters.riskLevel = filterRisk;
     if (searchKeyword) filters.keyword = searchKeyword;
     getChatSessions(page + 1, pageSize, filters).then(res => {
       setData(res);
+      setLoading(false);
+    }).catch(() => {
+      setLoadError('对话列表加载失败，请检查网络连接后重试');
       setLoading(false);
     });
   }, [page, pageSize, filterRisk, searchKeyword]);
@@ -55,9 +63,24 @@ export default function ChatManagement() {
     }
   };
 
-  if (!data) {
-    return <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}><LinearProgress sx={{ width: 200 }} /></Box>;
-  }
+  const handleExport = async () => {
+    setExporting(true);
+    try {
+      const filters: { keyword?: string; riskLevel?: string } = {};
+      if (searchKeyword) filters.keyword = searchKeyword;
+      if (filterRisk) filters.riskLevel = filterRisk;
+      await exportChatSessions(filters);
+      showToast('对话数据导出成功', 'success');
+    } catch (e: any) {
+      showToast(e?.message || '导出失败，请重试', 'error');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  if (loading && !data) return <LoadingState variant="circular" text="正在加载对话列表…" />;
+  if (loadError) return <ErrorState message={loadError} onRetry={() => setLoading(true)} />;
+  if (!data) return null;
 
   const riskColor = (level: string) => {
     const map: Record<string, any> = { critical: 'error', high: 'warning', medium: 'info', low: 'success', none: 'default' };
@@ -80,7 +103,7 @@ export default function ChatManagement() {
               多轮智能对话形式普及反诈知识，支持文字、图片、语音多模态交互
             </Typography>
           </Box>
-          <Button variant="outlined" startIcon={<Download size={16} />}>导出对话</Button>
+          <Button variant="outlined" startIcon={<Download size={16} />} onClick={handleExport} disabled={exporting}>{exporting ? '导出中...' : '导出对话'}</Button>
         </Box>
 
         {/* Stats */}
@@ -156,7 +179,7 @@ export default function ChatManagement() {
             <TableBody>
               {loading ? (
                 <TableRow><TableCell colSpan={8} align="center"><LinearProgress /></TableCell></TableRow>
-              ) : data.list.map(session => (
+              ) : (data.list || []).map(session => (
                 <TableRow
                   key={session.id}
                   hover
@@ -286,6 +309,10 @@ export default function ChatManagement() {
           <Button onClick={() => setDetailOpen(false)}>关闭</Button>
         </DialogActions>
       </Dialog>
+
+      {/* 导出 Toast */}
+      <AdminSnackbar toast={toast} onClose={hideToast} />
     </motion.div>
+
   );
 }

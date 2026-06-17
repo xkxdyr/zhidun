@@ -1,0 +1,1225 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>反诈盾 - 数据库 ER 图</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+<style>
+  :root {
+    --bg: #f0f2f5;
+    --card-bg: #ffffff;
+    --text: #1a1a2e;
+    --muted: #6b7280;
+    --border: #e5e7eb;
+    --primary: #4F6EF7;
+    --primary-light: #eef2ff;
+    --accent: #f59e0b;
+    --danger: #ef4444;
+    --success: #10b981;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+  }
+  header {
+    background: linear-gradient(135deg, #1e3a5f 0%, #4F6EF7 100%);
+    color: #fff;
+    padding: 32px 40px;
+    text-align: center;
+  }
+  header h1 { font-size: 28px; font-weight: 700; letter-spacing: 0.5px; }
+  header p  { margin-top: 8px; font-size: 14px; opacity: 0.85; }
+  .stats-bar {
+    display: flex;
+    justify-content: center;
+    gap: 40px;
+    padding: 20px;
+    background: #fff;
+    border-bottom: 1px solid var(--border);
+  }
+  .stat { text-align: center; }
+  .stat .num  { font-size: 28px; font-weight: 700; color: var(--primary); }
+  .stat .label { font-size: 13px; color: var(--muted); margin-top: 2px; }
+
+  main { max-width: 1400px; margin: 0 auto; padding: 32px 24px; }
+  .tabs {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 28px;
+  }
+  .tab {
+    padding: 10px 22px;
+    border-radius: 10px;
+    background: #fff;
+    border: 1px solid var(--border);
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--muted);
+    transition: all 0.2s;
+    white-space: nowrap;
+  }
+  .tab:hover { color: var(--primary); border-color: var(--primary); }
+  .tab.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .tab sup {
+    font-size: 10px;
+    margin-left: 3px;
+    opacity: 0.7;
+  }
+  .diagram-container {
+    background: var(--card-bg);
+    border-radius: 16px;
+    box-shadow: 0 1px 3px rgba(0,0,0,.06), 0 1px 2px rgba(0,0,0,.04);
+    padding: 32px 24px;
+    overflow-x: auto;
+    min-height: 400px;
+    display: flex;
+    justify-content: center;
+  }
+  .diagram-panel { display: none; width: 100%; }
+  .diagram-panel.active { display: block; }
+
+  .module-desc {
+    padding: 20px 28px;
+    margin-bottom: 0;
+    background: var(--primary-light);
+    border-radius: 12px 12px 0 0;
+  }
+  .module-desc h2 { font-size: 18px; color: var(--primary); margin-bottom: 4px; }
+  .module-desc p  { font-size: 13px; color: var(--muted); }
+
+  footer {
+    text-align: center;
+    padding: 32px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+
+  /* legend */
+  .legend {
+    display: flex;
+    gap: 24px;
+    flex-wrap: wrap;
+    justify-content: center;
+    padding: 12px 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .legend span { display: flex; align-items: center; gap: 6px; }
+  .legend .dot {
+    width: 12px; height: 12px; border-radius: 3px; display: inline-block;
+  }
+  .legend .dot.one   { background: #4F6EF7; }
+  .legend .dot.many  { background: #10b981; }
+  .legend .dot.pk    { background: #f59e0b; }
+
+  /* SQL 面板 */
+  .sql-panel { display: none; }
+  .sql-panel.active { display: block; }
+  .sql-toolbar {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 16px 24px;
+    background: #1e1e2e; border-radius: 12px 12px 0 0;
+  }
+  .sql-toolbar .sql-title { color: #cdd6f4; font-size: 14px; font-weight: 600; }
+  .sql-toolbar .sql-actions { display: flex; gap: 8px; }
+  .btn {
+    padding: 6px 14px; border-radius: 6px; border: none; cursor: pointer;
+    font-size: 12px; font-weight: 500; transition: all 0.2s;
+  }
+  .btn-copy {
+    background: #4F6EF7; color: #fff;
+  }
+  .btn-copy:hover { background: #3d5bd9; }
+  .btn-copy.copied { background: #10b981; }
+  .btn-download {
+    background: #45475a; color: #cdd6f4;
+  }
+  .btn-download:hover { background: #585b70; }
+  .sql-block {
+    margin: 0; padding: 20px 24px;
+    background: #1e1e2e; color: #cdd6f4;
+    font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Consolas', 'Monaco', monospace;
+    font-size: 13px; line-height: 1.75;
+    overflow-x: auto; white-space: pre;
+    border-radius: 0 0 12px 12px;
+    max-height: 70vh; overflow-y: auto;
+  }
+  /* SQL 语法高亮 */
+  .sql-kw  { color: #cba6f7; font-weight: 600; }  /* CREATE TABLE IF NOT EXISTS SELECT FROM WHERE */
+  .sql-fn  { color: #89b4fa; }  /* 函数/类型 */
+  .sql-str { color: #a6e3a1; }  /* 字符串 */
+  .sql-cmt { color: #6c7086; font-style: italic; }  /* 注释 */
+  .sql-num { color: #fab387; }  /* 数字 */
+</style>
+</head>
+<body>
+
+<header>
+  <h1>🛡️ 反诈盾 (Anti-Fraud Shield) — 数据库 ER 图</h1>
+  <p>Database: SQLite  ·  Engine: SQLAlchemy 2.0 Async  ·  生成时间: 2026-06-10</p>
+</header>
+
+<div class="stats-bar">
+  <div class="stat"><div class="num">6</div><div class="label">功能模块</div></div>
+  <div class="stat"><div class="num">28</div><div class="label">数据表</div></div>
+  <div class="stat"><div class="num">156</div><div class="label">总字段</div></div>
+  <div class="stat"><div class="num">10</div><div class="label">外键关系</div></div>
+</div>
+
+<main>
+  <!-- Tabs -->
+  <div class="tabs" id="tabs">
+    <div class="tab active" data-panel="p-all"><b>全局视图</b><sup>28</sup></div>
+    <div class="tab" data-panel="p-user">👤 用户模块<sup>4</sup></div>
+    <div class="tab" data-panel="p-knowledge">📚 知识库<sup>7</sup></div>
+    <div class="tab" data-panel="p-interaction">💬 交互模块<sup>5</sup></div>
+    <div class="tab" data-panel="p-ai">🤖 AI模块<sup>7</sup></div>
+    <div class="tab" data-panel="p-mgmt">⚙️ 管理模块<sup>4</sup></div>
+    <div class="tab" data-panel="p-sql">📄 SQL DDL<sup>.sql</sup></div>
+  </div>
+
+  <!-- 图例 -->
+  <div class="legend">
+    <span><span class="dot one"></span> 一对一</span>
+    <span><span class="dot many"></span> 一对多</span>
+    <span><span class="dot pk"></span> 主键</span>
+  </div>
+
+  <!-- ====== Panel: 全局视图 ====== -->
+  <div class="diagram-container">
+    <div class="diagram-panel active" id="p-all">
+      <div class="mermaid">
+erDiagram
+    users {
+        string id PK
+        string username
+        string nickname
+        string password_hash
+        string avatar
+        string phone
+        string email
+        string role
+        string status
+        int points
+        int level
+        string completed_scenarios
+        int reported_items
+        int chat_messages_count
+        string knowledge_viewed
+        int streak_days
+        string last_active_at
+        string created_at
+        string last_login_at
+    }
+    badges {
+        string id PK
+        string name
+        string description
+        string emoji
+        string condition_type
+        string condition_value
+        int sort_order
+    }
+    user_badges {
+        string id PK
+        string user_id FK
+        string badge_id FK
+        string unlocked_at
+    }
+    points_records {
+        string id PK
+        string user_id FK
+        int amount
+        string type
+        string description
+        string created_at
+    }
+    chat_sessions {
+        string id PK
+        string user_id FK
+        string started_at
+        string ended_at
+        string risk_level
+        int message_count
+        string last_message
+        string status
+    }
+    chat_messages {
+        string id PK
+        string session_id FK
+        string role
+        string type
+        string text
+        string risk_level
+        string detected_fraud_type
+        string image_url
+        string voice_url
+        int voice_duration
+        string created_at
+    }
+    risk_detections {
+        string id PK
+        string user_id FK
+        string content
+        string risk_level
+        string fraud_type_id
+        string fraud_type_name
+        string action
+        string detail
+        string status
+        string detected_at
+    }
+    reports {
+        string id PK
+        string user_id FK
+        string type
+        string content
+        string url
+        string contact
+        string status
+        string result
+        string handler_id
+        string handler_name
+        string created_at
+        string processed_at
+    }
+    blacklists {
+        string id PK
+        string type
+        string value
+        string reason
+        string source
+        string status
+        int hit_count
+        string last_hit_at
+        string created_at
+    }
+    fraud_types {
+        string id PK
+        string name
+        string short_name
+        string emoji
+        string color
+        string risk_level
+        string description
+        string characteristics
+        string typical_script
+        string red_flags
+        string prevention
+        string legal_reference
+        string hotline
+        string keywords
+        string response_templates
+        int case_count
+        int view_count
+        string status
+        string created_at
+        string updated_at
+    }
+    fraud_cases {
+        string id PK
+        string fraud_type_id FK
+        string title
+        string summary
+        string loss
+        string created_at
+    }
+    scenarios {
+        string id PK
+        string title
+        string fraud_type_id FK
+        string emoji
+        string difficulty
+        string description
+        int total_points
+        int estimated_minutes
+        string completion_message
+        int play_count
+        int complete_count
+        float avg_score
+        string status
+        string created_at
+        string updated_at
+    }
+    scenario_steps {
+        string id PK
+        string scenario_id FK
+        int step_order
+        string narrative
+        string scammer_message
+        string question
+    }
+    scenario_choices {
+        string id PK
+        string step_id FK
+        string choice_label
+        string text
+        int is_correct
+        string feedback
+        int points
+    }
+    risk_rules {
+        string id PK
+        string name
+        string pattern
+        string level
+        string fraud_type
+        string intent_type
+        string message
+        string status
+        int hit_count
+        int precision
+        string created_at
+    }
+    knowledge_articles {
+        string id PK
+        string title
+        string fraud_type_id FK
+        string content
+        string category
+        string status
+        int view_count
+        string created_at
+        string updated_at
+    }
+    operation_logs {
+        string id PK
+        string operator_id
+        string operator_name
+        string action
+        string target
+        string detail
+        string ip
+        string created_at
+    }
+    system_settings {
+        string key PK
+        string value
+        string description
+        string category
+        string updated_at
+    }
+    dict_items {
+        string id PK
+        string category
+        string label
+        string value
+        string description
+        string color
+        int sort_order
+    }
+    activities {
+        string id PK
+        string name
+        string type
+        string status
+        string description
+        string cover_color
+        string start_time
+        string end_time
+        int reward_points
+        int max_participants
+        int current_participants
+        string rules
+        string target_audience
+        string created_by
+        int featured
+        string created_at
+        string updated_at
+    }
+    model_configs {
+        string id PK
+        string name
+        string provider
+        string model_name
+        string api_endpoint
+        string api_key
+        float temperature
+        int max_tokens
+        float top_p
+        string status
+        int is_default
+        int supports_vision
+        int supports_audio
+        string applicable_scenarios
+        string enabled_features
+        string created_at
+        string updated_at
+        string last_test_at
+        int response_time
+        int weight
+        int auto_adjust
+    }
+    prompt_templates {
+        string id PK
+        string name
+        string scenario
+        string description
+        string system_prompt
+        float temperature
+        int max_tokens
+        string status
+        int use_count
+        string created_at
+        string updated_at
+    }
+    model_call_logs {
+        string id PK
+        string model_id
+        string model_name
+        string prompt_template_id
+        string scenario
+        string input_preview
+        string output_preview
+        int tokens_used
+        int response_time
+        int success
+        string error_message
+        string created_at
+    }
+    sentiment_records {
+        string id PK
+        string user_id
+        string username
+        string session_id
+        string label
+        float confidence
+        string keywords
+        string text_preview
+        string advice
+        string risk_level
+        string created_at
+    }
+    self_learn_tasks {
+        string id PK
+        string name
+        string model_id
+        string model_name
+        string source_types
+        string source_filter
+        int generation_count
+        float temperature
+        float top_p
+        string status
+        int enabled
+        string version
+        int total_generated
+        int total_reviewed
+        int total_approved
+        int total_rejected
+        string error_message
+        string created_at
+        string started_at
+        string completed_at
+    }
+    self_learn_reviews {
+        string id PK
+        string task_id
+        string task_name
+        string version
+        string source_ids
+        string source_names
+        string generated_type
+        string generated_data
+        string original_data
+        int ai_score
+        string ai_evaluation
+        string contamination_risk
+        string risk_reason
+        string status
+        string reviewed_by
+        string reviewed_at
+        string review_comment
+        string created_at
+    }
+    self_learn_materials {
+        string id PK
+        string review_item_id
+        string version
+        string type
+        string content
+        string source_task_id
+        string source_task_name
+        string source_version
+        string merged_to
+        string merged_at
+        string merged_by
+        int is_active
+        string rollback_version
+        string fingerprint
+    }
+    notifications {
+        string id PK
+        string user_id
+        string title
+        string content
+        string type
+        string source
+        string link
+        int read
+        string created_at
+    }
+    users ||--o{ user_badges : has
+    users ||--o{ points_records : earns
+    badges ||--o{ user_badges : grants
+    users ||--o{ chat_sessions : starts
+    users ||--o{ risk_detections : triggers
+    users ||--o{ reports : submits
+    chat_sessions ||--o{ chat_messages : contains
+    fraud_types ||--o{ fraud_cases : classifies
+    fraud_types ||--o{ scenarios : classifies
+    fraud_types ||--o{ knowledge_articles : classifies
+    scenarios ||--o{ scenario_steps : has
+    scenario_steps ||--o{ scenario_choices : has
+      </div>
+    </div>
+
+    <!-- ====== Panel: 用户模块 ====== -->
+    <div class="diagram-panel" id="p-user">
+      <div class="module-desc">
+        <h2>👤 用户模块 (4 表)</h2>
+        <p>用户账户、徽章体系、积分记录。users 是系统的核心实体，被 chat_sessions、reports、risk_detections 等多张表引用。</p>
+      </div>
+      <div class="mermaid">
+erDiagram
+    users {
+        string id PK
+        string username
+        string nickname
+        string password_hash
+        string avatar
+        string phone
+        string email
+        string role
+        string status
+        int points
+        int level
+        string completed_scenarios
+        int reported_items
+        int chat_messages_count
+        string knowledge_viewed
+        int streak_days
+        string last_active_at
+        string created_at
+        string last_login_at
+    }
+    badges {
+        string id PK
+        string name
+        string description
+        string emoji
+        string condition_type
+        string condition_value
+        int sort_order
+    }
+    user_badges {
+        string id PK
+        string user_id FK
+        string badge_id FK
+        string unlocked_at
+    }
+    points_records {
+        string id PK
+        string user_id FK
+        int amount
+        string type
+        string description
+        string created_at
+    }
+    users ||--o{ user_badges : has
+    users ||--o{ points_records : earns
+    badges ||--o{ user_badges : grants
+      </div>
+    </div>
+
+    <!-- ====== Panel: 知识库 ====== -->
+    <div class="diagram-panel" id="p-knowledge">
+      <div class="module-desc">
+        <h2>📚 知识库模块 (7 表)</h2>
+        <p>诈骗类型作为核心分类实体，下挂案例、情景模拟、知识文章。情景模拟有 steps→choices 二级联动。</p>
+      </div>
+      <div class="mermaid">
+erDiagram
+    fraud_types {
+        string id PK
+        string name
+        string short_name
+        string emoji
+        string color
+        string risk_level
+        string description
+        string characteristics
+        string typical_script
+        string red_flags
+        string prevention
+        string legal_reference
+        string hotline
+        string keywords
+        string response_templates
+        int case_count
+        int view_count
+        string status
+        string created_at
+        string updated_at
+    }
+    fraud_cases {
+        string id PK
+        string fraud_type_id FK
+        string title
+        string summary
+        string loss
+        string created_at
+    }
+    scenarios {
+        string id PK
+        string title
+        string fraud_type_id FK
+        string emoji
+        string difficulty
+        string description
+        int total_points
+        int estimated_minutes
+        string completion_message
+        int play_count
+        int complete_count
+        float avg_score
+        string status
+        string created_at
+        string updated_at
+    }
+    scenario_steps {
+        string id PK
+        string scenario_id FK
+        int step_order
+        string narrative
+        string scammer_message
+        string question
+    }
+    scenario_choices {
+        string id PK
+        string step_id FK
+        string choice_label
+        string text
+        int is_correct
+        string feedback
+        int points
+    }
+    risk_rules {
+        string id PK
+        string name
+        string pattern
+        string level
+        string fraud_type
+        string intent_type
+        string message
+        string status
+        int hit_count
+        int precision
+        string created_at
+    }
+    knowledge_articles {
+        string id PK
+        string title
+        string fraud_type_id FK
+        string content
+        string category
+        string status
+        int view_count
+        string created_at
+        string updated_at
+    }
+    fraud_types ||--o{ fraud_cases : has
+    fraud_types ||--o{ scenarios : has
+    fraud_types ||--o{ knowledge_articles : has
+    scenarios ||--o{ scenario_steps : has
+    scenario_steps ||--o{ scenario_choices : has
+      </div>
+    </div>
+
+    <!-- ====== Panel: 交互模块 ====== -->
+    <div class="diagram-panel" id="p-interaction">
+      <div class="module-desc">
+        <h2>💬 交互模块 (5 表)</h2>
+        <p>聊天会话与消息为核心交互链路；风险检测和举报为安全防护入口；黑名单为独立风控实体。</p>
+      </div>
+      <div class="mermaid">
+erDiagram
+    users {
+        string id PK
+        string username
+        string role
+        string status
+    }
+    chat_sessions {
+        string id PK
+        string user_id FK
+        string started_at
+        string ended_at
+        string risk_level
+        int message_count
+        string last_message
+        string status
+    }
+    chat_messages {
+        string id PK
+        string session_id FK
+        string role
+        string type
+        string text
+        string risk_level
+        string detected_fraud_type
+        string image_url
+        string voice_url
+        int voice_duration
+        string created_at
+    }
+    risk_detections {
+        string id PK
+        string user_id FK
+        string content
+        string risk_level
+        string fraud_type_id
+        string fraud_type_name
+        string action
+        string detail
+        string status
+        string detected_at
+    }
+    reports {
+        string id PK
+        string user_id FK
+        string type
+        string content
+        string url
+        string contact
+        string status
+        string result
+        string handler_id
+        string handler_name
+        string created_at
+        string processed_at
+    }
+    blacklists {
+        string id PK
+        string type
+        string value
+        string reason
+        string source
+        string status
+        int hit_count
+        string last_hit_at
+        string created_at
+    }
+    users ||--o{ chat_sessions : starts
+    users ||--o{ risk_detections : triggers
+    users ||--o{ reports : submits
+    chat_sessions ||--o{ chat_messages : contains
+      </div>
+    </div>
+
+    <!-- ====== Panel: AI 模块 ====== -->
+    <div class="diagram-panel" id="p-ai">
+      <div class="module-desc">
+        <h2>🤖 AI 模块 (7 表)</h2>
+        <p>模型配置、提示词模板、调用日志构成 AI 运维体系；情感分析独立记录；自学习三表支持知识库自动化扩充。</p>
+      </div>
+      <div class="mermaid">
+erDiagram
+    model_configs {
+        string id PK
+        string name
+        string provider
+        string model_name
+        string api_endpoint
+        string api_key
+        float temperature
+        int max_tokens
+        float top_p
+        string status
+        int is_default
+        int supports_vision
+        int supports_audio
+        string applicable_scenarios
+        string enabled_features
+        string created_at
+        string updated_at
+        string last_test_at
+        int response_time
+        int weight
+        int auto_adjust
+    }
+    prompt_templates {
+        string id PK
+        string name
+        string scenario
+        string description
+        string system_prompt
+        float temperature
+        int max_tokens
+        string status
+        int use_count
+        string created_at
+        string updated_at
+    }
+    model_call_logs {
+        string id PK
+        string model_id
+        string model_name
+        string prompt_template_id
+        string scenario
+        string input_preview
+        string output_preview
+        int tokens_used
+        int response_time
+        int success
+        string error_message
+        string created_at
+    }
+    sentiment_records {
+        string id PK
+        string user_id
+        string username
+        string session_id
+        string label
+        float confidence
+        string keywords
+        string text_preview
+        string advice
+        string risk_level
+        string created_at
+    }
+    self_learn_tasks {
+        string id PK
+        string name
+        string model_id
+        string model_name
+        string source_types
+        string source_filter
+        int generation_count
+        float temperature
+        float top_p
+        string status
+        int enabled
+        string version
+        int total_generated
+        int total_reviewed
+        int total_approved
+        int total_rejected
+        string error_message
+        string created_at
+        string started_at
+        string completed_at
+    }
+    self_learn_reviews {
+        string id PK
+        string task_id
+        string task_name
+        string version
+        string source_ids
+        string source_names
+        string generated_type
+        string generated_data
+        string original_data
+        int ai_score
+        string ai_evaluation
+        string contamination_risk
+        string risk_reason
+        string status
+        string reviewed_by
+        string reviewed_at
+        string review_comment
+        string created_at
+    }
+    self_learn_materials {
+        string id PK
+        string review_item_id
+        string version
+        string type
+        string content
+        string source_task_id
+        string source_task_name
+        string source_version
+        string merged_to
+        string merged_at
+        string merged_by
+        int is_active
+        string rollback_version
+        string fingerprint
+    }
+    self_learn_tasks ||--o{ self_learn_reviews : produces
+    self_learn_reviews ||--o{ self_learn_materials : produces
+    model_configs ||--o{ model_call_logs : logs
+    prompt_templates ||--o{ model_call_logs : logs
+      </div>
+    </div>
+
+    <!-- ====== Panel: 管理 + 通知 ====== -->
+    <div class="diagram-panel" id="p-mgmt">
+      <div class="module-desc">
+        <h2>⚙️ 管理模块 (4 表) + 通知模块 (1 表)</h2>
+        <p>操作日志、系统配置、字典管理、活动运营均为独立实体。通知表支持全员广播(user_id="all")和定向推送。</p>
+      </div>
+      <div class="mermaid">
+erDiagram
+    operation_logs {
+        string id PK
+        string operator_id
+        string operator_name
+        string action
+        string target
+        string detail
+        string ip
+        string created_at
+    }
+    system_settings {
+        string key PK
+        string value
+        string description
+        string category
+        string updated_at
+    }
+    dict_items {
+        string id PK
+        string category
+        string label
+        string value
+        string description
+        string color
+        int sort_order
+    }
+    activities {
+        string id PK
+        string name
+        string type
+        string status
+        string description
+        string cover_color
+        string start_time
+        string end_time
+        int reward_points
+        int max_participants
+        int current_participants
+        string rules
+        string target_audience
+        string created_by
+        int featured
+        string created_at
+        string updated_at
+    }
+    notifications {
+        string id PK
+        string user_id
+        string title
+        string content
+        string type
+        string source
+        string link
+        int read
+        string created_at
+    }
+      </div>
+    </div>
+  </div>
+
+  <!-- ====== SQL DDL 面板 ====== -->
+  <div class="diagram-panel" id="p-sql">
+    <div class="sql-toolbar">
+      <span class="sql-title">📄 schema.sql — 反诈盾数据库完整 DDL（含注释）</span>
+      <div class="sql-actions">
+        <button class="btn btn-download" onclick="downloadSQL()">⬇ 下载 .sql</button>
+        <button class="btn btn-copy" id="btnCopy" onclick="copySQL()">📋 复制全部</button>
+      </div>
+    </div>
+    <pre class="sql-block" id="sqlBlock"><code id="sqlRaw">-- ============================================================================&#10;-- 反诈盾 (Anti-Fraud Shield) 数据库 Schema DDL&#10;-- 数据库: SQLite&#10;-- 导出时间: 2026-06-10&#10;-- ============================================================================&#10;&#10;-- ----------------------------------------------------------------------------&#10;-- 模块一：用户 (User)&#10;-- ----------------------------------------------------------------------------&#10;&#10;-- 用户表&#10;CREATE TABLE IF NOT EXISTS users (&#10;    id                  TEXT PRIMARY KEY,                          -- 用户ID (UUID前12位)&#10;    username            TEXT UNIQUE NOT NULL,                      -- 用户名&#10;    nickname            TEXT DEFAULT '',                           -- 昵称&#10;    password_hash       TEXT NOT NULL,                             -- 密码哈希&#10;    avatar              TEXT DEFAULT '',                           -- 头像URL&#10;    phone               TEXT DEFAULT '',                           -- 手机号&#10;    email               TEXT DEFAULT '',                           -- 邮箱&#10;    role                TEXT DEFAULT 'user',                       -- 角色: user / admin / super_admin&#10;    status              TEXT DEFAULT 'active',                     -- 状态: active / inactive / banned&#10;    points              INTEGER DEFAULT 0,                         -- 积分&#10;    level               INTEGER DEFAULT 1,                         -- 等级&#10;    completed_scenarios TEXT DEFAULT '',                           -- 已完成情景ID (JSON数组)&#10;    reported_items      INTEGER DEFAULT 0,                         -- 举报次数&#10;    chat_messages_count INTEGER DEFAULT 0,                         -- 聊天消息数&#10;    knowledge_viewed    TEXT DEFAULT '',                           -- 已查看知识类型 (JSON数组)&#10;    streak_days         INTEGER DEFAULT 0,                         -- 连续活跃天数&#10;    last_active_at      TEXT DEFAULT '',                           -- 最后活跃时间&#10;    created_at          TEXT DEFAULT '',                           -- 创建时间&#10;    last_login_at       TEXT DEFAULT ''                            -- 最后登录时间&#10;);&#10;&#10;-- 徽章定义表&#10;CREATE TABLE IF NOT EXISTS badges (&#10;    id              TEXT PRIMARY KEY,                              -- 徽章ID&#10;    name            TEXT NOT NULL,                                 -- 徽章名称&#10;    description     TEXT DEFAULT '',                               -- 描述&#10;    emoji           TEXT DEFAULT '',                               -- 图标emoji&#10;    condition_type  TEXT DEFAULT '',                               -- 获取条件类型&#10;    condition_value TEXT DEFAULT '',                               -- 获取条件值&#10;    sort_order      INTEGER DEFAULT 0                              -- 排序&#10;);&#10;&#10;-- 用户徽章关联表&#10;CREATE TABLE IF NOT EXISTS user_badges (&#10;    id          TEXT PRIMARY KEY,                                  -- 关联ID&#10;    user_id     TEXT NOT NULL,                                     -- 用户ID&#10;    badge_id    TEXT NOT NULL,                                     -- 徽章ID&#10;    unlocked_at TEXT DEFAULT '',                                   -- 获得时间&#10;    FOREIGN KEY (user_id)  REFERENCES users(id)  ON DELETE CASCADE,&#10;    FOREIGN KEY (badge_id) REFERENCES badges(id) ON DELETE CASCADE&#10;);&#10;CREATE INDEX IF NOT EXISTS idx_user_badges_user_id  ON user_badges(user_id);&#10;CREATE INDEX IF NOT EXISTS idx_user_badges_badge_id ON user_badges(badge_id);&#10;&#10;-- 积分记录表&#10;CREATE TABLE IF NOT EXISTS points_records (&#10;    id          TEXT PRIMARY KEY,                                  -- 记录ID&#10;    user_id     TEXT NOT NULL,                                     -- 用户ID&#10;    amount      INTEGER NOT NULL,                                  -- 积分数量&#10;    type        TEXT NOT NULL,                                     -- 类型: earn / spend / bonus / penalty&#10;    description TEXT DEFAULT '',                                   -- 描述&#10;    created_at  TEXT DEFAULT '',                                   -- 创建时间&#10;    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE&#10;);&#10;CREATE INDEX IF NOT EXISTS idx_points_records_user_id ON points_records(user_id);&#10;&#10;&#10;-- ----------------------------------------------------------------------------&#10;-- 模块二：知识库 (Knowledge)&#10;-- ----------------------------------------------------------------------------&#10;&#10;-- 诈骗类型表&#10;CREATE TABLE IF NOT EXISTS fraud_types (&#10;    id                TEXT PRIMARY KEY,                            -- 类型ID&#10;    name              TEXT NOT NULL,                               -- 类型名称 (如: 刷单返利诈骗)&#10;    short_name        TEXT,                                        -- 简称&#10;    emoji             TEXT DEFAULT '',                             -- 图标&#10;    color             TEXT DEFAULT '',                             -- 颜色&#10;    risk_level        TEXT NOT NULL,                               -- 风险等级: medium / high / critical&#10;    description       TEXT DEFAULT '',                             -- 描述&#10;    characteristics   TEXT DEFAULT '',                             -- 特征 (JSON数组)&#10;    typical_script    TEXT DEFAULT '',                             -- 典型话术 (JSON数组)&#10;    red_flags         TEXT DEFAULT '',                             -- 预警信号 (JSON数组)&#10;    prevention        TEXT DEFAULT '',                             -- 预防措施 (JSON数组)&#10;    legal_reference   TEXT DEFAULT '',                             -- 法律依据&#10;    hotline           TEXT DEFAULT '',                             -- 举报热线&#10;    keywords          TEXT DEFAULT '',                             -- 关键词 (JSON数组)&#10;    response_templates TEXT DEFAULT '',                            -- 应答模板 (JSON数组)&#10;    case_count        INTEGER DEFAULT 0,                           -- 关联案例数&#10;    view_count        INTEGER DEFAULT 0,                           -- 查看次数&#10;    status            TEXT DEFAULT 'active',                       -- 状态&#10;    created_at        TEXT DEFAULT '',                             -- 创建时间&#10;    updated_at        TEXT DEFAULT ''                              -- 更新时间&#10;);&#10;&#10;-- 反诈案例表&#10;CREATE TABLE IF NOT EXISTS fraud_cases (&#10;    id            TEXT PRIMARY KEY,                                -- 案例ID&#10;    fraud_type_id TEXT NOT NULL,                                   -- 所属诈骗类型&#10;    title         TEXT NOT NULL,                                   -- 案例标题&#10;    summary       TEXT DEFAULT '',                                 -- 摘要&#10;    loss          TEXT DEFAULT '',                                 -- 损失金额&#10;    created_at    TEXT DEFAULT '',                                 -- 创建时间&#10;    FOREIGN KEY (fraud_type_id) REFERENCES fraud_types(id) ON DELETE CASCADE&#10;);&#10;CREATE INDEX IF NOT EXISTS idx_fraud_cases_fraud_type_id ON fraud_cases(fraud_type_id);&#10;&#10;-- 情景模拟表&#10;CREATE TABLE IF NOT EXISTS scenarios (&#10;    id                 TEXT PRIMARY KEY,                           -- 情景ID&#10;    title              TEXT NOT NULL,                              -- 标题&#10;    fraud_type_id      TEXT NOT NULL,                              -- 所属诈骗类型&#10;    emoji              TEXT DEFAULT '',                            -- 图标&#10;    difficulty         TEXT NOT NULL,                              -- 难度: easy / medium / hard&#10;    description        TEXT DEFAULT '',                            -- 描述&#10;    total_points       INTEGER DEFAULT 100,                        -- 总分&#10;    estimated_minutes  INTEGER DEFAULT 5,                          -- 预计用时(分钟)&#10;    completion_message TEXT DEFAULT '',                            -- 完成提示&#10;    play_count         INTEGER DEFAULT 0,                          -- 体验次数&#10;    complete_count     INTEGER DEFAULT 0,                          -- 完成次数&#10;    avg_score          REAL DEFAULT 0,                             -- 平均分&#10;    status             TEXT DEFAULT 'active',                      -- 状态&#10;    created_at         TEXT DEFAULT '',                            -- 创建时间&#10;    updated_at         TEXT DEFAULT '',                            -- 更新时间&#10;    FOREIGN KEY (fraud_type_id) REFERENCES fraud_types(id) ON DELETE CASCADE&#10;);&#10;CREATE INDEX IF NOT EXISTS idx_scenarios_fraud_type_id ON scenarios(fraud_type_id);&#10;&#10;-- 情景步骤表&#10;CREATE TABLE IF NOT EXISTS scenario_steps (&#10;    id              TEXT PRIMARY KEY,                              -- 步骤ID&#10;    scenario_id     TEXT NOT NULL,                                 -- 所属情景&#10;    step_order      INTEGER NOT NULL,                              -- 步骤序号&#10;    narrative       TEXT DEFAULT '',                               -- 情景叙述&#10;    scammer_message TEXT DEFAULT '',                               -- 骗子消息&#10;    question        TEXT DEFAULT '',                               -- 问题&#10;    FOREIGN KEY (scenario_id) REFERENCES scenarios(id) ON DELETE CASCADE&#10;);&#10;CREATE INDEX IF NOT EXISTS idx_scenario_steps_scenario_id ON scenario_steps(scenario_id);&#10;&#10;-- 情景选项表&#10;CREATE TABLE IF NOT EXISTS scenario_choices (&#10;    id           TEXT PRIMARY KEY,                                 -- 选项ID&#10;    step_id      TEXT NOT NULL,                                    -- 所属步骤&#10;    choice_label TEXT NOT NULL,                                    -- 选项标签 (A/B/C)&#10;    text         TEXT NOT NULL,                                    -- 选项文字&#10;    is_correct   INTEGER DEFAULT 0,                                -- 是否正确答案&#10;    feedback     TEXT DEFAULT '',                                  -- 反馈信息&#10;    points       INTEGER DEFAULT 0,                                -- 得分&#10;    FOREIGN KEY (step_id) REFERENCES scenario_steps(id) ON DELETE CASCADE&#10;);&#10;CREATE INDEX IF NOT EXISTS idx_scenario_choices_step_id ON scenario_choices(step_id);&#10;&#10;-- 风险规则表&#10;CREATE TABLE IF NOT EXISTS risk_rules (&#10;    id          TEXT PRIMARY KEY,                                  -- 规则ID&#10;    name        TEXT NOT NULL,                                     -- 规则名称&#10;    pattern     TEXT NOT NULL,                                     -- 匹配模式(正则)&#10;    level       TEXT NOT NULL,                                     -- 风险等级: low / medium / high / critical&#10;    fraud_type  TEXT DEFAULT '',                                   -- 诈骗类型&#10;    intent_type TEXT DEFAULT 'keyword',                            -- 意图类型: keyword / pattern / context&#10;    message     TEXT DEFAULT '',                                   -- 匹配提示&#10;    status      TEXT DEFAULT 'active',                             -- 状态&#10;    hit_count   INTEGER DEFAULT 0,                                 -- 命中次数&#10;    precision   INTEGER DEFAULT 0,                                 -- 精确度&#10;    created_at  TEXT DEFAULT ''                                    -- 创建时间&#10;);&#10;&#10;-- 知识文章表&#10;CREATE TABLE IF NOT EXISTS knowledge_articles (&#10;    id            TEXT PRIMARY KEY,                                -- 文章ID&#10;    title         TEXT NOT NULL,                                   -- 标题&#10;    fraud_type_id TEXT,                                            -- 所属诈骗类型 (可为空)&#10;    content       TEXT DEFAULT '',                                 -- 内容&#10;    category      TEXT DEFAULT '',                                 -- 分类: prevention / case / law / tips&#10;    status        TEXT DEFAULT 'active',                           -- 状态&#10;    view_count    INTEGER DEFAULT 0,                               -- 查看次数&#10;    created_at    TEXT DEFAULT '',                                 -- 创建时间&#10;    updated_at    TEXT DEFAULT '',                                 -- 更新时间&#10;    FOREIGN KEY (fraud_type_id) REFERENCES fraud_types(id) ON DELETE SET NULL&#10;);&#10;CREATE INDEX IF NOT EXISTS idx_knowledge_articles_fraud_type_id ON knowledge_articles(fraud_type_id);&#10;&#10;&#10;-- ----------------------------------------------------------------------------&#10;-- 模块三：交互 (Interaction)&#10;-- ----------------------------------------------------------------------------&#10;&#10;-- 聊天会话表&#10;CREATE TABLE IF NOT EXISTS chat_sessions (&#10;    id            TEXT PRIMARY KEY,                                -- 会话ID&#10;    user_id       TEXT NOT NULL,                                   -- 用户ID&#10;    started_at    TEXT DEFAULT '',                                 -- 开始时间&#10;    ended_at      TEXT DEFAULT '',                                 -- 结束时间&#10;    risk_level    TEXT DEFAULT 'none',                             -- 风险等级&#10;    message_count INTEGER DEFAULT 0,                               -- 消息数&#10;    last_message  TEXT DEFAULT '',                                 -- 最后一条消息&#10;    status        TEXT DEFAULT 'active',                           -- 状态: active / ended&#10;    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE&#10;);&#10;CREATE INDEX IF NOT EXISTS idx_chat_sessions_user_id ON chat_sessions(user_id);&#10;&#10;-- 聊天消息表&#10;CREATE TABLE IF NOT EXISTS chat_messages (&#10;    id                 TEXT PRIMARY KEY,                           -- 消息ID&#10;    session_id         TEXT NOT NULL,                              -- 所属会话&#10;    role               TEXT NOT NULL,                              -- 角色: user / bot&#10;    type               TEXT DEFAULT 'text',                        -- 类型: text / image / voice&#10;    text               TEXT DEFAULT '',                            -- 消息文本&#10;    risk_level         TEXT DEFAULT 'none',                        -- 风险等级&#10;    detected_fraud_type TEXT DEFAULT '',                           -- 检测到的诈骗类型&#10;    image_url          TEXT DEFAULT '',                            -- 图片URL&#10;    voice_url          TEXT DEFAULT '',                            -- 语音URL&#10;    voice_duration     INTEGER DEFAULT 0,                          -- 语音时长(秒)&#10;    created_at         TEXT DEFAULT '',                            -- 创建时间&#10;    FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE CASCADE&#10;);&#10;CREATE INDEX IF NOT EXISTS idx_chat_messages_session_id ON chat_messages(session_id);&#10;&#10;-- 风险检测记录表&#10;CREATE TABLE IF NOT EXISTS risk_detections (&#10;    id              TEXT PRIMARY KEY,                              -- 检测ID&#10;    user_id         TEXT NOT NULL,                                 -- 用户ID&#10;    content         TEXT DEFAULT '',                               -- 检测内容&#10;    risk_level      TEXT NOT NULL,                                 -- 风险等级: low / medium / high / critical&#10;    fraud_type_id   TEXT DEFAULT '',                               -- 诈骗类型ID&#10;    fraud_type_name TEXT DEFAULT '',                               -- 诈骗类型名称&#10;    action          TEXT DEFAULT 'logged',                         -- 处置: blocked / warned / logged / manual_review&#10;    detail          TEXT DEFAULT '',                               -- 详情&#10;    status          TEXT DEFAULT 'active',                         -- 状态&#10;    detected_at     TEXT DEFAULT '',                               -- 检测时间&#10;    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE&#10;);&#10;CREATE INDEX IF NOT EXISTS idx_risk_detections_user_id ON risk_detections(user_id);&#10;&#10;-- 举报表&#10;CREATE TABLE IF NOT EXISTS reports (&#10;    id           TEXT PRIMARY KEY,                                 -- 举报ID&#10;    user_id      TEXT NOT NULL,                                    -- 举报人ID&#10;    type         TEXT NOT NULL,                                    -- 类型: fraud / harassment / spam / phishing / other&#10;    content      TEXT DEFAULT '',                                  -- 举报内容&#10;    url          TEXT DEFAULT '',                                  -- 相关链接&#10;    contact      TEXT DEFAULT '',                                  -- 联系方式&#10;    status       TEXT DEFAULT 'pending',                           -- 状态: pending / processing / resolved / rejected&#10;    result       TEXT DEFAULT '',                                  -- 处理结果&#10;    handler_id   TEXT DEFAULT '',                                  -- 处理人ID&#10;    handler_name TEXT DEFAULT '',                                  -- 处理人名称&#10;    created_at   TEXT DEFAULT '',                                  -- 创建时间&#10;    processed_at TEXT DEFAULT '',                                  -- 处理时间&#10;    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE&#10;);&#10;CREATE INDEX IF NOT EXISTS idx_reports_user_id ON reports(user_id);&#10;&#10;-- 黑名单表&#10;CREATE TABLE IF NOT EXISTS blacklists (&#10;    id          TEXT PRIMARY KEY,                                  -- 黑名单ID&#10;    type        TEXT NOT NULL,                                     -- 类型: url / phone / account&#10;    value       TEXT NOT NULL,                                     -- 黑名单值&#10;    reason      TEXT DEFAULT '',                                   -- 拉黑原因&#10;    source      TEXT DEFAULT '',                                   -- 来源&#10;    status      TEXT DEFAULT 'active',                             -- 状态&#10;    hit_count   INTEGER DEFAULT 0,                                 -- 命中次数&#10;    last_hit_at TEXT DEFAULT '',                                   -- 最后命中时间&#10;    created_at  TEXT DEFAULT ''                                    -- 创建时间&#10;);&#10;&#10;&#10;-- ----------------------------------------------------------------------------&#10;-- 模块四：管理 (Management)&#10;-- ----------------------------------------------------------------------------&#10;&#10;-- 操作日志表&#10;CREATE TABLE IF NOT EXISTS operation_logs (&#10;    id            TEXT PRIMARY KEY,                                -- 日志ID&#10;    operator_id   TEXT DEFAULT '',                                 -- 操作人ID&#10;    operator_name TEXT DEFAULT '',                                 -- 操作人名称&#10;    action        TEXT NOT NULL,                                   -- 操作动作&#10;    target        TEXT DEFAULT '',                                 -- 操作对象&#10;    detail        TEXT DEFAULT '',                                 -- 详情&#10;    ip            TEXT DEFAULT '',                                 -- IP地址&#10;    created_at    TEXT DEFAULT ''                                  -- 创建时间&#10;);&#10;&#10;-- 系统设置表&#10;CREATE TABLE IF NOT EXISTS system_settings (&#10;    key         TEXT PRIMARY KEY,                                  -- 设置键&#10;    value       TEXT DEFAULT '',                                   -- 设置值&#10;    description TEXT DEFAULT '',                                   -- 描述&#10;    category    TEXT DEFAULT '',                                   -- 分类&#10;    updated_at  TEXT DEFAULT ''                                    -- 更新时间&#10;);&#10;&#10;-- 字典项表&#10;CREATE TABLE IF NOT EXISTS dict_items (&#10;    id          TEXT PRIMARY KEY,                                  -- 字典ID&#10;    category    TEXT NOT NULL,                                     -- 字典分类&#10;    label       TEXT NOT NULL,                                     -- 标签&#10;    value       TEXT NOT NULL,                                     -- 值&#10;    description TEXT DEFAULT '',                                   -- 描述&#10;    color       TEXT DEFAULT '',                                   -- 颜色&#10;    sort_order  INTEGER DEFAULT 0                                  -- 排序&#10;);&#10;&#10;-- 活动表&#10;CREATE TABLE IF NOT EXISTS activities (&#10;    id                   TEXT PRIMARY KEY,                         -- 活动ID&#10;    name                 TEXT NOT NULL,                            -- 活动名称&#10;    type                 TEXT NOT NULL,                            -- 类型: online / offline / reward / campaign&#10;    status               TEXT DEFAULT 'draft',                     -- 状态: draft / upcoming / active / ended / cancelled&#10;    description          TEXT DEFAULT '',                          -- 描述&#10;    cover_color          TEXT DEFAULT '#4F6EF7',                   -- 封面颜色&#10;    start_time           TEXT DEFAULT '',                          -- 开始时间&#10;    end_time             TEXT DEFAULT '',                          -- 结束时间&#10;    reward_points        INTEGER DEFAULT 0,                        -- 奖励积分&#10;    max_participants     INTEGER DEFAULT 0,                        -- 最大参与人数&#10;    current_participants INTEGER DEFAULT 0,                        -- 当前参与人数&#10;    rules                TEXT DEFAULT '',                          -- 规则 (JSON数组)&#10;    target_audience      TEXT DEFAULT '',                          -- 目标用户&#10;    created_by           TEXT DEFAULT '',                          -- 创建人&#10;    featured             INTEGER DEFAULT 0,                        -- 是否推荐&#10;    created_at           TEXT DEFAULT '',                          -- 创建时间&#10;    updated_at           TEXT DEFAULT ''                           -- 更新时间&#10;);&#10;&#10;&#10;-- ----------------------------------------------------------------------------&#10;-- 模块五：AI 配置与日志 (AI)&#10;-- ----------------------------------------------------------------------------&#10;&#10;-- AI模型配置表&#10;CREATE TABLE IF NOT EXISTS model_configs (&#10;    id                  TEXT PRIMARY KEY,                          -- 配置ID&#10;    name                TEXT NOT NULL,                             -- 配置名称&#10;    provider            TEXT NOT NULL,                             -- 提供商: openai / qwen / glm / deepseek / hunyuan / custom&#10;    model_name          TEXT NOT NULL,                             -- 模型名称&#10;    api_endpoint        TEXT DEFAULT '',                           -- API端点&#10;    api_key             TEXT DEFAULT '',                           -- API密钥&#10;    temperature         REAL DEFAULT 0.7,                          -- 温度&#10;    max_tokens          INTEGER DEFAULT 4096,                      -- 最大token数&#10;    top_p               REAL DEFAULT 0.9,                          -- top_p采样&#10;    status              TEXT DEFAULT 'disconnected',               -- 状态: connected / disconnected / error&#10;    is_default          INTEGER DEFAULT 0,                         -- 是否默认&#10;    supports_vision     INTEGER DEFAULT 0,                         -- 支持图片识别&#10;    supports_audio      INTEGER DEFAULT 0,                         -- 支持语音识别&#10;    applicable_scenarios TEXT DEFAULT '',                          -- 适用场景 (JSON数组)&#10;    enabled_features    TEXT DEFAULT '',                           -- 启用的功能 (JSON数组)&#10;    created_at          TEXT DEFAULT '',                           -- 创建时间&#10;    updated_at          TEXT DEFAULT '',                           -- 更新时间&#10;    last_test_at        TEXT DEFAULT '',                           -- 最后测试时间&#10;    response_time       INTEGER DEFAULT 0,                         -- 响应时间(ms)&#10;    weight              INTEGER DEFAULT 100,                       -- 使用权重(0-1000)&#10;    auto_adjust         INTEGER DEFAULT 0                          -- 自动调整权重: 0=否 1=是&#10;);&#10;&#10;-- 提示词模板表&#10;CREATE TABLE IF NOT EXISTS prompt_templates (&#10;    id            TEXT PRIMARY KEY,                                -- 模板ID&#10;    name          TEXT NOT NULL,                                   -- 模板名称&#10;    scenario      TEXT NOT NULL,                                   -- 场景: 反诈劝阻/知识问答/风险研判/情景模拟/举报处理/情感分析&#10;    description   TEXT DEFAULT '',                                 -- 描述&#10;    system_prompt TEXT DEFAULT '',                                 -- 系统提示词&#10;    temperature   REAL DEFAULT 0.7,                                -- 温度&#10;    max_tokens    INTEGER DEFAULT 2048,                            -- 最大token数&#10;    status        TEXT DEFAULT 'active',                           -- 状态&#10;    use_count     INTEGER DEFAULT 0,                               -- 使用次数&#10;    created_at    TEXT DEFAULT '',                                 -- 创建时间&#10;    updated_at    TEXT DEFAULT ''                                  -- 更新时间&#10;);&#10;&#10;-- 模型调用日志表&#10;CREATE TABLE IF NOT EXISTS model_call_logs (&#10;    id                 TEXT PRIMARY KEY,                           -- 日志ID&#10;    model_id           TEXT DEFAULT '',                            -- 模型ID&#10;    model_name         TEXT DEFAULT '',                            -- 模型名称&#10;    prompt_template_id TEXT DEFAULT '',                            -- 提示词模板ID&#10;    scenario           TEXT DEFAULT '',                            -- 场景&#10;    input_preview      TEXT DEFAULT '',                            -- 输入预览&#10;    output_preview     TEXT DEFAULT '',                            -- 输出预览&#10;    tokens_used        INTEGER DEFAULT 0,                          -- 消耗token数&#10;    response_time      INTEGER DEFAULT 0,                          -- 响应时间(ms)&#10;    success            INTEGER DEFAULT 1,                          -- 是否成功&#10;    error_message      TEXT DEFAULT '',                            -- 错误信息&#10;    created_at         TEXT DEFAULT ''                             -- 创建时间&#10;);&#10;&#10;-- 情感分析记录表&#10;CREATE TABLE IF NOT EXISTS sentiment_records (&#10;    id           TEXT PRIMARY KEY,                                 -- 记录ID&#10;    user_id      TEXT DEFAULT '',                                  -- 用户ID&#10;    username     TEXT DEFAULT '',                                  -- 用户名&#10;    session_id   TEXT DEFAULT '',                                  -- 会话ID&#10;    label        TEXT NOT NULL,                                    -- 情感标签: positive/negative/neutral/anxious/angry/confused&#10;    confidence   REAL DEFAULT 0,                                   -- 置信度&#10;    keywords     TEXT DEFAULT '',                                  -- 关键词 (JSON数组)&#10;    text_preview TEXT DEFAULT '',                                  -- 文本预览&#10;    advice       TEXT DEFAULT '',                                  -- 建议&#10;    risk_level   TEXT DEFAULT 'low',                               -- 风险等级&#10;    created_at   TEXT DEFAULT ''                                   -- 创建时间&#10;);&#10;CREATE INDEX IF NOT EXISTS idx_sentiment_records_user_id    ON sentiment_records(user_id);&#10;CREATE INDEX IF NOT EXISTS idx_sentiment_records_session_id ON sentiment_records(session_id);&#10;&#10;-- 自学习任务表&#10;CREATE TABLE IF NOT EXISTS self_learn_tasks (&#10;    id               TEXT PRIMARY KEY,                             -- 任务ID&#10;    name             TEXT NOT NULL,                                -- 任务名称&#10;    model_id         TEXT DEFAULT '',                              -- 模型ID&#10;    model_name       TEXT DEFAULT '',                              -- 模型名称&#10;    source_types     TEXT DEFAULT '',                              -- 数据源类型 (JSON数组)&#10;    source_filter    TEXT DEFAULT '',                              -- 数据源过滤&#10;    generation_count INTEGER DEFAULT 0,                            -- 生成数量&#10;    temperature      REAL DEFAULT 0.7,                             -- 温度&#10;    top_p            REAL DEFAULT 0.9,                             -- top_p&#10;    status           TEXT DEFAULT 'idle',                          -- 状态: idle / running / paused / completed&#10;    enabled          INTEGER DEFAULT 0,                            -- 是否启用&#10;    version          TEXT DEFAULT 'v1.0',                          -- 版本&#10;    total_generated  INTEGER DEFAULT 0,                            -- 总生成数&#10;    total_reviewed   INTEGER DEFAULT 0,                            -- 总审核数&#10;    total_approved   INTEGER DEFAULT 0,                            -- 总通过数&#10;    total_rejected   INTEGER DEFAULT 0,                            -- 总拒绝数&#10;    error_message    TEXT DEFAULT '',                              -- 错误信息&#10;    created_at       TEXT DEFAULT '',                              -- 创建时间&#10;    started_at       TEXT DEFAULT '',                              -- 启动时间&#10;    completed_at     TEXT DEFAULT ''                               -- 完成时间&#10;);&#10;&#10;-- 自学习审核记录表&#10;CREATE TABLE IF NOT EXISTS self_learn_reviews (&#10;    id                 TEXT PRIMARY KEY,                           -- 审核ID&#10;    task_id            TEXT DEFAULT '',                            -- 任务ID&#10;    task_name          TEXT DEFAULT '',                            -- 任务名称&#10;    version            TEXT DEFAULT '',                            -- 版本&#10;    source_ids         TEXT DEFAULT '',                            -- 源ID列表 (JSON数组)&#10;    source_names       TEXT DEFAULT '',                            -- 源名称列表 (JSON数组)&#10;    generated_type     TEXT NOT NULL,                              -- 生成类型: fraud_case / script / risk_rule / knowledge&#10;    generated_data     TEXT DEFAULT '',                            -- 生成数据 (JSON)&#10;    original_data      TEXT DEFAULT '',                            -- 原始数据 (JSON)&#10;    ai_score           INTEGER DEFAULT 0,                          -- AI评分&#10;    ai_evaluation      TEXT DEFAULT '',                            -- AI评价&#10;    contamination_risk TEXT DEFAULT 'low',                         -- 污染风险&#10;    risk_reason        TEXT DEFAULT '',                            -- 风险原因&#10;    status             TEXT DEFAULT 'pending',                     -- 状态: pending / approved / rejected / modified&#10;    reviewed_by        TEXT DEFAULT '',                            -- 审核人&#10;    reviewed_at        TEXT DEFAULT '',                            -- 审核时间&#10;    review_comment     TEXT DEFAULT '',                            -- 审核意见&#10;    created_at         TEXT DEFAULT ''                             -- 创建时间&#10;);&#10;&#10;-- 自学习素材表&#10;CREATE TABLE IF NOT EXISTS self_learn_materials (&#10;    id                TEXT PRIMARY KEY,                            -- 素材ID&#10;    review_item_id    TEXT DEFAULT '',                             -- 审核项ID&#10;    version           TEXT DEFAULT '',                             -- 版本&#10;    type              TEXT NOT NULL,                               -- 类型&#10;    content           TEXT DEFAULT '',                             -- 内容 (JSON)&#10;    source_task_id    TEXT DEFAULT '',                             -- 来源任务ID&#10;    source_task_name  TEXT DEFAULT '',                             -- 来源任务名称&#10;    source_version    TEXT DEFAULT '',                             -- 来源版本&#10;    merged_to         TEXT DEFAULT '',                             -- 合并目标&#10;    merged_at         TEXT DEFAULT '',                             -- 合并时间&#10;    merged_by         TEXT DEFAULT '',                             -- 合并人&#10;    is_active         INTEGER DEFAULT 1,                           -- 是否激活&#10;    rollback_version  TEXT DEFAULT '',                             -- 回滚版本&#10;    fingerprint       TEXT DEFAULT ''                              -- 指纹&#10;);&#10;&#10;&#10;-- ----------------------------------------------------------------------------&#10;-- 模块六：通知 (Notification)&#10;-- ----------------------------------------------------------------------------&#10;&#10;CREATE TABLE IF NOT EXISTS notifications (&#10;    id         TEXT PRIMARY KEY,                                   -- 通知ID&#10;    user_id    TEXT NOT NULL,                                      -- 接收用户ID (&quot;all&quot;=全体广播)&#10;    title      TEXT NOT NULL,                                      -- 标题&#10;    content    TEXT DEFAULT '',                                    -- 内容&#10;    type       TEXT DEFAULT 'info',                                -- 类型: info/warning/error/success/alert&#10;    source     TEXT DEFAULT 'system',                              -- 来源: system/risk/report/activity/admin&#10;    link       TEXT DEFAULT '',                                    -- 链接&#10;    read       INTEGER DEFAULT 0,                                  -- 0=未读, 1=已读&#10;    created_at TEXT DEFAULT ''                                     -- 创建时间&#10;);&#10;CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON notifications(user_id);&#10;&#10;&#10;-- ============================================================================&#10;-- 索引汇总 (FK索引已在各表定义中，此处仅列出额外的业务索引)&#10;-- ============================================================================&#10;&#10;CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);&#10;CREATE INDEX IF NOT EXISTS idx_users_role     ON users(role);&#10;CREATE INDEX IF NOT EXISTS idx_fraud_cases_type    ON fraud_cases(fraud_type_id);&#10;CREATE INDEX IF NOT EXISTS idx_scenarios_type      ON scenarios(fraud_type_id);</code></pre>
+  </div>
+</main>
+
+<footer>
+  <p>反诈盾 Anti-Fraud Shield · Database ER Diagram · Generated <span id="genTime"></span></p>
+</footer>
+
+<script>
+mermaid.initialize({
+  startOnLoad: false,
+  theme: 'default',
+  securityLevel: 'loose',
+  er: {
+    diagramPadding: 30,
+    layoutDirection: 'TB',
+    minEntityWidth: 140,
+    minEntityHeight: 60,
+    entityPadding: 15,
+    stroke: '#4F6EF7',
+    fill: '#f9fafb',
+    fontSize: 13,
+  }
+});
+
+// Track which panels have been rendered
+const renderedPanels = new Set();
+
+// Render a single mermaid element (only for mermaid panels)
+async function renderMermaid(panelEl) {
+  panelEl.style.display = 'block';
+  const mermaidEl = panelEl.querySelector('.mermaid');
+  if (!mermaidEl) return;
+  if (renderedPanels.has(panelEl.id)) return;
+  try {
+    const code = mermaidEl.textContent.trim();
+    mermaidEl.removeAttribute('data-processed');
+    mermaidEl.innerHTML = code;
+    await mermaid.run({ nodes: [mermaidEl] });
+    renderedPanels.add(panelEl.id);
+  } catch (err) {
+    console.error('Mermaid render error for panel ' + panelEl.id + ':', err);
+  }
+}
+
+// Show a panel (generic)
+function showPanel(panelId) {
+  document.querySelectorAll('.diagram-panel').forEach(p => {
+    if (p.id === panelId) {
+      p.classList.add('active');
+      p.style.display = 'block';
+      if (p.id === 'p-sql') {
+        // SQL panel: apply syntax highlighting
+        if (!renderedPanels.has('p-sql')) {
+          highlightSQL();
+          renderedPanels.add('p-sql');
+        }
+      } else {
+        // Mermaid panel: render diagram
+        renderMermaid(p);
+      }
+    } else {
+      p.classList.remove('active');
+      p.style.display = 'none';
+    }
+  });
+}
+
+// Initial render
+(function init() {
+  const activeTab = document.querySelector('.tab.active');
+  if (activeTab) {
+    showPanel(activeTab.dataset.panel);
+  }
+})();
+
+// Tab switching
+document.getElementById('tabs').addEventListener('click', function(e) {
+  const tab = e.target.closest('.tab');
+  if (!tab) return;
+  this.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  tab.classList.add('active');
+  showPanel(tab.dataset.panel);
+});
+
+// ============================================================
+// SQL 语法高亮
+// ============================================================
+const SQL_KEYWORDS = [
+  'CREATE','TABLE','IF','NOT','EXISTS','PRIMARY','KEY','UNIQUE','NULL',
+  'DEFAULT','TEXT','INTEGER','REAL','FOREIGN','REFERENCES','ON','DELETE',
+  'CASCADE','SET','INDEX','UPDATE','INSERT','INTO','VALUES','SELECT',
+  'FROM','WHERE','AND','OR','ORDER','BY','GROUP','HAVING','LIMIT',
+  'OFFSET','JOIN','LEFT','RIGHT','INNER','OUTER','AS','IN','LIKE',
+  'BETWEEN','IS','ALTER','DROP','ADD','COLUMN','RENAME','BEGIN',
+  'COMMIT','ROLLBACK','TRANSACTION','VIEW','TRIGGER','UNION','ALL',
+  'DISTINCT','COUNT','SUM','AVG','MAX','MIN','CASE','WHEN','THEN',
+  'ELSE','END','DESC','ASC','WITH','RECURSIVE','EXCEPT','INTERSECT'
+];
+const KW_PATTERN = new RegExp('\\b(' + SQL_KEYWORDS.join('|') + ')\\b', 'gi');
+
+function highlightSQL() {
+  const codeEl = document.getElementById('sqlRaw');
+  if (!codeEl) return;
+  const raw = codeEl.textContent;
+  let html = '';
+  let i = 0;
+  const toks = [];
+  // Tokenize: comments, strings, others
+  const re = /(--[^\n]*)|('(?:[^'\\]|\\.)*')|(\/\/[^\n]*)/g;
+  let m, last = 0;
+  while ((m = re.exec(raw)) !== null) {
+    if (m.index > last) toks.push({t:'text', v: raw.slice(last, m.index)});
+    if (m[1] || m[3]) toks.push({t:'cmt',  v: m[0]});
+    if (m[2])          toks.push({t:'str',  v: m[0]});
+    last = m.index + m[0].length;
+  }
+  if (last < raw.length) toks.push({t:'text', v: raw.slice(last)});
+
+  for (const tok of toks) {
+    if (tok.t === 'cmt') {
+      html += '<span class="sql-cmt">' + tok.v + '</span>';
+    } else if (tok.t === 'str') {
+      html += '<span class="sql-str">' + tok.v + '</span>';
+    } else {
+      let t = tok.v;
+      t = t.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="sql-num">$1</span>');
+      t = t.replace(KW_PATTERN, '<span class="sql-kw">$1</span>');
+      html += t;
+    }
+  }
+  codeEl.innerHTML = html;
+}
+
+// ============================================================
+// 复制 SQL
+// ============================================================
+function copySQL() {
+  const codeEl = document.getElementById('sqlRaw');
+  if (!codeEl) return;
+  const text = codeEl.textContent;
+  navigator.clipboard.writeText(text).then(() => {
+    const btn = document.getElementById('btnCopy');
+    btn.textContent = '✅ 已复制!';
+    btn.classList.add('copied');
+    setTimeout(() => {
+      btn.textContent = '📋 复制全部';
+      btn.classList.remove('copied');
+    }, 2000);
+  }).catch(() => {
+    // Fallback
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); document.body.removeChild(ta);
+    const btn = document.getElementById('btnCopy');
+    btn.textContent = '✅ 已复制!';
+    btn.classList.add('copied');
+    setTimeout(() => {
+      btn.textContent = '📋 复制全部';
+      btn.classList.remove('copied');
+    }, 2000);
+  });
+}
+
+// ============================================================
+// 下载 SQL 文件
+// ============================================================
+function downloadSQL() {
+  const codeEl = document.getElementById('sqlRaw');
+  if (!codeEl) return;
+  const text = codeEl.textContent;
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'schema.sql';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+document.getElementById('genTime').textContent = new Date().toISOString().slice(0, 16).replace('T', ' ');
+</script>
+</body>
+</html>

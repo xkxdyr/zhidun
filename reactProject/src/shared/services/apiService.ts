@@ -123,7 +123,7 @@ async function request<T>(
       // 非认证接口：清除 token 并跳转登录页
       if (!isAuthEndpoint) {
         setAuthToken(null);
-        try { localStorage.removeItem('admin_token'); localStorage.removeItem('admin_user'); localStorage.removeItem('user_id'); } catch {}
+        try { localStorage.removeItem('admin_token'); localStorage.removeItem('admin_user'); localStorage.removeItem('user_id'); localStorage.removeItem('cached_user'); } catch {}
         try {
           const currentPath = window.location.pathname;
           if (currentPath.startsWith('/admin')) {
@@ -204,6 +204,8 @@ export const endpoints = {
     register: '/auth/register',
     guest: '/auth/guest',
     setPassword: '/auth/set-password',
+    checkin: '/auth/checkin',
+    checkinStatus: '/auth/checkin/status',
   },
   // 用户
   user: {
@@ -232,9 +234,29 @@ export const endpoints = {
     scenarioStart: (scenarioId: string | number) => `/scenario/start/${scenarioId}`,
     scenarioComplete: (userId: string | number) => `/scenario/complete/${userId}`,
   },
+  // 风险检测
+  detect: {
+    link: '/detect/link',
+    content: '/detect/content',
+    image: '/detect/image',
+    file: '/detect/file',
+  },
+  // 邀请好友
+  invite: {
+    myCode: '/invite/my-code',
+    redeem: '/invite/redeem',
+    stats: '/invite/stats',
+  },
+  // 积分商城
+  shop: {
+    prizes: '/shop/prizes',
+    exchange: '/shop/exchange',
+    exchangeHistory: '/shop/exchange-history',
+  },
   // 管理后台
   admin: {
     dashboard: '/admin/dashboard',
+    dashboardExport: '/admin/dashboard/export',
     users: '/admin/users',
     userStatus: (id: string | number) => `/admin/users/${id}/status`,
     fraudTypes: '/admin/fraud-types',
@@ -246,22 +268,48 @@ export const endpoints = {
     reportById: (id: string | number) => `/admin/reports/${id}`,
     blacklists: '/admin/blacklists',
     chatSessions: '/admin/chat-sessions',
+    chatSessionsExport: '/admin/chat-sessions/export',
     chatSessionsStats: '/admin/chat-sessions-stats',
     chatSessionMessages: (sessionId: string | number) => `/admin/chat-sessions/${sessionId}/messages`,
     points: '/admin/points',
     badges: '/admin/badges',
+    badgeDefinitions: '/admin/badge-definitions',
+    badgeById: (id: string | number) => `/admin/badges/${id}`,
+    badgeAward: '/admin/badges/award',
     logs: '/admin/logs',
+    logsExport: '/admin/logs/export',
+    logsActions: '/admin/logs/actions',
     settings: '/admin/settings',
     dict: '/admin/dict',
+    dictById: (id: string | number) => `/admin/dict/${id}`,
     modelConfigs: '/admin/model-configs',
     promptTemplates: '/admin/prompt-templates',
     modelCallLogs: '/admin/model-call-logs',
     modelCallStats: '/admin/model-call-stats',
+    modelCallPerModelStats: '/admin/model-call-per-model-stats',
     sentiment: '/admin/sentiment',
     selfLearnTasks: '/admin/self-learn/tasks',
     selfLearnReviews: '/admin/self-learn/reviews',
     selfLearnMaterials: '/admin/self-learn/materials',
     activities: '/admin/activities',
+    aiEngineStatus: '/admin/ai-engine-status',
+    notifications: '/admin/notifications',
+    notificationStats: '/admin/notifications/stats',
+    notificationBatchDelete: '/admin/notifications/batch-delete',
+    prizes: '/admin/prizes',
+    prizeById: (id: string | number) => `/admin/prizes/${id}`,
+    exchangeRecords: '/admin/exchange-records',
+    exchangeRecordById: (id: string | number) => `/admin/exchange-records/${id}`,
+    campuses: '/admin/campuses',
+    campusById: (id: string | number) => `/admin/campuses/${id}`,
+  },
+  // 校园排行
+  campus: {
+    search: '/campus/search',
+    myCampus: '/campus/my-campus',
+    join: (campusId: string) => `/campus/join/${campusId}`,
+    leave: '/campus/leave',
+    leaderboard: (campusId: string) => `/campus/${campusId}/leaderboard`,
   },
 };
 

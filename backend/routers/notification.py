@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, update
+from sqlalchemy import select, func, update, delete, or_
 from database import get_db
 from models.notification import Notification
 from models.user import User
@@ -11,6 +11,7 @@ from schemas import ApiResponse
 from routers.auth import _verify_token, _require_admin
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
+admin_router = APIRouter(prefix="/api/admin/notifications", tags=["admin-notifications"])
 
 
 # ==================== 用户端 ====================
@@ -143,3 +144,108 @@ async def send_notification_to_user(
     db.add(n)
     await db.commit()
     return ApiResponse(data={"id": n.id}, message="通知发送成功")
+
+
+# ==================== 管理端专属 API ====================
+
+@admin_router.get("", response_model=ApiResponse)
+async def admin_get_all_notifications(
+    token_data: dict = Depends(_verify_token),
+    _admin: User = Depends(_require_admin),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    type: str = Query("", description="按类型筛选"),
+    source: str = Query("", description="按来源筛选"),
+    read: int = Query(-1, description="已读筛选: -1=全部, 0=未读, 1=已读"),
+    keyword: str = Query("", description="标题/内容关键词搜索"),
+    user_id: str = Query("", description="按用户ID筛选"),
+    db: AsyncSession = Depends(get_db),
+):
+    """管理员查看所有通知列表（支持多条件筛选）"""
+    conditions = []
+    if type:
+        conditions.append(Notification.type == type)
+    if source:
+        conditions.append(Notification.source == source)
+    if read >= 0:
+        conditions.append(Notification.read == read)
+    if keyword:
+        kw_pattern = f"%{keyword}%"
+        conditions.append(
+            or_(Notification.title.like(kw_pattern), Notification.content.like(kw_pattern))
+        )
+    if user_id:
+        conditions.append(Notification.user_id == user_id)
+
+    base_query = select(Notification)
+    if conditions:
+        base_query = base_query.where(*conditions)
+
+    total = (await db.execute(select(func.count()).select_from(base_query.subquery()))).scalar()
+
+    result = await db.execute(
+        base_query.order_by(Notification.created_at.desc())
+        .offset((page - 1) * page_size).limit(page_size)
+    )
+    items = [{
+        "id": n.id, "userId": n.user_id, "title": n.title, "content": n.content,
+        "type": n.type, "source": n.source, "link": n.link, "read": n.read,
+        "createdAt": n.created_at,
+    } for n in result.scalars()]
+    return ApiResponse(data={"list": items, "total": total or 0, "page": page, "page_size": page_size})
+
+
+@admin_router.get("/stats", response_model=ApiResponse)
+async def admin_get_notification_stats(
+    _admin: User = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """获取通知统计数据"""
+    total_all = (await db.execute(select(func.count()).select_from(Notification))).scalar() or 0
+    total_broadcast = (await db.execute(
+        select(func.count()).select_from(Notification).where(Notification.user_id == "all")
+    )).scalar() or 0
+    total_directed = total_all - total_broadcast
+    total_unread = (await db.execute(
+        select(func.count()).select_from(Notification).where(Notification.read == 0)
+    )).scalar() or 0
+    total_read = total_all - total_unread
+
+    # 今日新建数
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    total_today = (await db.execute(
+        select(func.count()).select_from(Notification).where(Notification.created_at.like(f"{today}%"))
+    )).scalar() or 0
+
+    # 各类型数量
+    type_counts = {}
+    type_result = await db.execute(
+        select(Notification.type, func.count()).group_by(Notification.type)
+    )
+    for t, c in type_result.all():
+        type_counts[t] = c
+
+    return ApiResponse(data={
+        "total": total_all,
+        "broadcast": total_broadcast,
+        "directed": total_directed,
+        "read": total_read,
+        "unread": total_unread,
+        "today": total_today,
+        "typeCounts": type_counts,
+    })
+
+
+@admin_router.post("/batch-delete", response_model=ApiResponse)
+async def admin_batch_delete_notifications(
+    req: dict,
+    _admin: User = Depends(_require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """批量删除通知"""
+    ids = req.get("ids", [])
+    if not ids:
+        raise HTTPException(status_code=400, detail="请提供要删除的通知ID列表")
+    await db.execute(delete(Notification).where(Notification.id.in_(ids)))
+    await db.commit()
+    return ApiResponse(message=f"已删除 {len(ids)} 条通知")

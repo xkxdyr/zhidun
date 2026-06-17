@@ -3,11 +3,12 @@ import { motion } from 'motion/react';
 import {
   Box, Card, CardContent, Typography, Chip, Stack, Avatar,
   Table, TableHead, TableBody, TableRow, TableCell, TableContainer,
-  LinearProgress, Paper, Button, Snackbar, Alert,
+  LinearProgress, Paper, Button,
 } from '@mui/material';
 import { Trophy, Medal, Award, Star, Crown, Download, RefreshCw } from 'lucide-react';
 import type { LeaderboardEntry } from '../mock/types';
 import { getLeaderboard } from '../mock/api';
+import { useAdminToast, AdminSnackbar, LoadingState, ErrorState } from '../components';
 
 const topColors = ['#f59e0b', '#94a3b8', '#b45309'];
 const topIcons = [Crown, Medal, Award];
@@ -15,16 +16,17 @@ const topIcons = [Crown, Medal, Award];
 export default function Leaderboard() {
   const [data, setData] = useState<LeaderboardEntry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [toast, setToast] = useState<{ open: boolean; message: string; severity: 'success' | 'info' }>({ open: false, message: '', severity: 'info' });
-
-  const showToast = (message: string, severity: 'success' | 'info' = 'info') => {
-    setToast({ open: true, message, severity });
-  };
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const { toast, showToast, hideToast } = useAdminToast();
 
   const fetchData = () => {
     setLoading(true);
+    setLoadError(null);
     getLeaderboard().then(res => {
       setData(res);
+      setLoading(false);
+    }).catch(() => {
+      setLoadError('排行榜数据加载失败，请检查网络连接后重试');
       setLoading(false);
     });
   };
@@ -96,7 +98,11 @@ export default function Leaderboard() {
 
         {/* Full Table */}
         {loading ? (
-          <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}><LinearProgress sx={{ width: 200 }} /></Box>
+          <LoadingState variant="linear" text="正在加载排行榜…" minHeight={120} />
+        ) : data.length === 0 ? (
+          <Box sx={{ textAlign: 'center', py: 6 }}>
+            <Typography variant="body1" color="text.secondary">暂无排行榜数据</Typography>
+          </Box>
         ) : (
           <TableContainer component={Paper} variant="outlined">
             <Table size="small">
@@ -147,16 +153,8 @@ export default function Leaderboard() {
           </TableContainer>
         )}
 
-        <Snackbar
-          open={toast.open}
-          autoHideDuration={3000}
-          onClose={() => setToast(t => ({ ...t, open: false }))}
-          anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
-        >
-          <Alert onClose={() => setToast(t => ({ ...t, open: false }))} severity={toast.severity} variant="filled" sx={{ width: '100%' }}>
-            {toast.message}
-          </Alert>
-        </Snackbar>
+      {loadError && <ErrorState message={loadError} onRetry={fetchData} />}
+      <AdminSnackbar toast={toast} onClose={hideToast} />
       </Stack>
     </motion.div>
   );

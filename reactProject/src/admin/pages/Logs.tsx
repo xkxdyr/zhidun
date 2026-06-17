@@ -1,27 +1,31 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import {
-  Box, Card, CardContent, Typography, Chip, Stack, IconButton,
+  Box, Card, CardContent, Typography, Chip, Stack,
   Table, TableHead, TableBody, TableRow, TableCell, TableContainer,
-  TablePagination, TextField, InputAdornment, Tooltip,
+  TablePagination, TextField, InputAdornment,
   LinearProgress, Paper, FormControl, InputLabel, Select, MenuItem, Button,
 } from '@mui/material';
-import { Search, User, Monitor, Clock, Download, Filter } from 'lucide-react';
+import { Search, User, Monitor, Clock, Download } from 'lucide-react';
 import type { OperationLog, PaginatedResult } from '../mock/types';
-import { getOperationLogs } from '../mock/api';
+import { getOperationLogs, exportOperationLogs, getOperationLogActions } from '../mock/api';
+import { LoadingState, ErrorState, useAdminToast, AdminSnackbar } from '../components';
 
-const actionColors: Record<string, string> = {
-  '登录系统': '#10b981',
-  '查看用户': '#4F6EF7',
-  '编辑案例': '#f59e0b',
-  '删除记录': '#ef4444',
-  '审核举报': '#8b5cf6',
-  '发布公告': '#ec4899',
-  '修改设置': '#06b6d4',
-  '导出数据': '#6b7280',
-  '添加黑名单': '#ef4444',
-  '处理风险检测': '#f97316',
-};
+// 颜色调色板
+const colorPalette = [
+  '#4F6EF7', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6',
+  '#ec4899', '#06b6d4', '#6b7280', '#f97316', '#14b8a6',
+  '#e11d48', '#a855f7', '#0ea5e9', '#d946ef', '#84cc16',
+];
+
+/** 根据字符串确定性取色 */
+function getActionColor(action: string): string {
+  let hash = 0;
+  for (let i = 0; i < action.length; i++) {
+    hash = (hash * 31 + action.charCodeAt(i)) & 0xffffffff;
+  }
+  return colorPalette[Math.abs(hash) % colorPalette.length];
+}
 
 export default function Logs() {
   const [data, setData] = useState<PaginatedResult<OperationLog> | null>(null);
@@ -29,22 +33,54 @@ export default function Logs() {
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(20);
   const [filterAction, setFilterAction] = useState('');
+  const [keyword, setKeyword] = useState('');
+  const [exporting, setExporting] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionOptions, setActionOptions] = useState<string[]>([]);
+  const { toast, showToast, hideToast } = useAdminToast();
+
+  // 首次加载时获取所有操作类型
+  useEffect(() => {
+    getOperationLogActions().then(setActionOptions).catch(() => setActionOptions([]));
+  }, []);
 
   useEffect(() => {
     setLoading(true);
-    const filters = filterAction ? { action: filterAction } : undefined;
+    setLoadError(null);
+    const filters: Record<string, any> = {};
+    if (keyword) filters.keyword = keyword;
+    if (filterAction) filters.action = filterAction;
     getOperationLogs(page + 1, pageSize, filters).then(res => {
       setData(res);
       setLoading(false);
+    }).catch(() => {
+      setLoadError('操作日志加载失败，请检查网络连接后重试');
+      setLoading(false);
     });
-  }, [page, pageSize, filterAction]);
+  }, [page, pageSize, filterAction, keyword]);
 
-  if (!data) {
-    return <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}><LinearProgress sx={{ width: 200 }} /></Box>;
-  }
+  const handleExport = async () => {
+    setExporting(true);
+    try {
+      const filters: Record<string, any> = {};
+      if (keyword) filters.keyword = keyword;
+      if (filterAction) filters.action = filterAction;
+      await exportOperationLogs(filters);
+      showToast('操作日志导出成功', 'success');
+    } catch (e: any) {
+      showToast(e?.message || '日志导出失败，请重试', 'error');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  if (loading && !data) return <LoadingState variant="circular" text="正在加载操作日志…" />;
+  if (loadError) return <ErrorState message={loadError} onRetry={() => setLoading(true)} />;
+  if (!data) return null;
 
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>
+      <AdminSnackbar toast={toast} onClose={hideToast} />
       <Stack spacing={3}>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2 }}>
           <Box>
@@ -53,7 +89,7 @@ export default function Logs() {
               记录管理员所有操作行为，支持审计回溯
             </Typography>
           </Box>
-          <Button variant="outlined" startIcon={<Download size={16} />}>导出日志</Button>
+          <Button variant="outlined" startIcon={<Download size={16} />} onClick={handleExport} disabled={exporting}>{exporting ? '导出中...' : '导出日志'}</Button>
         </Box>
 
         {/* Filters */}
@@ -62,6 +98,8 @@ export default function Logs() {
             <TextField
               size="small"
               placeholder="搜索操作人、操作对象…"
+              value={keyword}
+              onChange={e => { setKeyword(e.target.value); setPage(0); }}
               sx={{ maxWidth: 300 }}
               InputProps={{
                 startAdornment: <InputAdornment position="start"><Search size={16} style={{ color: '#999' }} /></InputAdornment>,
@@ -71,7 +109,7 @@ export default function Logs() {
               <InputLabel>操作类型</InputLabel>
               <Select value={filterAction} label="操作类型" onChange={e => { setFilterAction(e.target.value); setPage(0); }}>
                 <MenuItem value="">全部</MenuItem>
-                {Object.keys(actionColors).map(a => (
+                {actionOptions.map(a => (
                   <MenuItem key={a} value={a}>{a}</MenuItem>
                 ))}
               </Select>
@@ -98,8 +136,8 @@ export default function Logs() {
             <TableBody>
               {loading ? (
                 <TableRow><TableCell colSpan={6} align="center"><LinearProgress /></TableCell></TableRow>
-              ) : data.list.map(log => {
-                const actionColor = actionColors[log.action] || '#4F6EF7';
+              ) : (data.list || []).map(log => {
+                const actionColor = getActionColor(log.action);
                 return (
                   <TableRow key={log.id} hover>
                     <TableCell>

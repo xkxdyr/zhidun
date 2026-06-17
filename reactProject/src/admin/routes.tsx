@@ -1,55 +1,86 @@
+import { lazy, Suspense } from 'react';
 import { createBrowserRouter, Navigate } from 'react-router';
 import AdminLayout from './layout/AdminLayout';
-import Login from './pages/Login';
-import Dashboard from './pages/Dashboard';
-import FraudCases from './pages/FraudCases';
-import Knowledge from './pages/Knowledge';
-import RiskRules from './pages/RiskRules';
-import Scenarios from './pages/Scenarios';
-import ChatManagement from './pages/ChatManagement';
-import RiskDetections from './pages/RiskDetections';
-import Reports from './pages/Reports';
-import Blacklist from './pages/Blacklist';
-import UserManagement from './pages/UserManagement';
-import Points from './pages/Points';
-import Badges from './pages/Badges';
-import Leaderboard from './pages/Leaderboard';
-import Settings from './pages/Settings';
-import Logs from './pages/Logs';
-import Dict from './pages/Dict';
-import ModelConfig from './pages/ModelConfig';
-import Sentiment from './pages/Sentiment';
-import SelfLearning from './pages/SelfLearning';
-import ActivityManagement from './pages/ActivityManagement';
-import Notifications from './pages/Notifications';
+import { ErrorBoundary, PageLoading } from '../shared/components/ErrorBoundary';
+
+/* ── 路由级懒加载：每个页面独立 chunk，大幅减小首屏打包体积 ── */
+const Login = lazy(() => import('./pages/Login'));
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const FraudCases = lazy(() => import('./pages/FraudCases'));
+const Knowledge = lazy(() => import('./pages/Knowledge'));
+const RiskRules = lazy(() => import('./pages/RiskRules'));
+const Scenarios = lazy(() => import('./pages/Scenarios'));
+const ChatManagement = lazy(() => import('./pages/ChatManagement'));
+const RiskDetections = lazy(() => import('./pages/RiskDetections'));
+const Reports = lazy(() => import('./pages/Reports'));
+const Blacklist = lazy(() => import('./pages/Blacklist'));
+const UserManagement = lazy(() => import('./pages/UserManagement'));
+const Points = lazy(() => import('./pages/Points'));
+const Badges = lazy(() => import('./pages/Badges'));
+const Leaderboard = lazy(() => import('./pages/Leaderboard'));
+const Settings = lazy(() => import('./pages/Settings'));
+const Logs = lazy(() => import('./pages/Logs'));
+const Dict = lazy(() => import('./pages/Dict'));
+const ModelConfig = lazy(() => import('./pages/ModelConfig'));
+const Sentiment = lazy(() => import('./pages/Sentiment'));
+const SelfLearning = lazy(() => import('./pages/SelfLearning'));
+const ActivityManagement = lazy(() => import('./pages/ActivityManagement'));
+const Notifications = lazy(() => import('./pages/Notifications'));
+const Prizes = lazy(() => import('./pages/Prizes'));
+const CampusManagement = lazy(() => import('./pages/CampusManagement'));
+const HelpManual = lazy(() => import('./pages/HelpManual'));
+
+
+/** 统一包装：ErrorBoundary + Suspense */
+function LazyPage({ Page }: { Page: React.LazyExoticComponent<React.ComponentType<unknown>> }) {
+  return (
+    <ErrorBoundary>
+      <Suspense fallback={<PageLoading />}>
+        <Page />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
 
 export const adminRouter = createBrowserRouter([
-  { path: '/admin/login', Component: Login },
+  {
+    path: '/admin/login',
+    Component: () => (
+      <ErrorBoundary>
+        <Suspense fallback={<PageLoading />}>
+          <Login />
+        </Suspense>
+      </ErrorBoundary>
+    ),
+  },
   {
     path: '/admin',
     Component: AdminLayout,
     children: [
-      { index: true, Component: Dashboard },
-      { path: 'fraud-cases', Component: FraudCases },
-      { path: 'knowledge', Component: Knowledge },
-      { path: 'risk-rules', Component: RiskRules },
-      { path: 'scenarios', Component: Scenarios },
-      { path: 'chat', Component: ChatManagement },
-      { path: 'model-config', Component: ModelConfig },
-      { path: 'sentiment', Component: Sentiment },
-      { path: 'self-learning', Component: SelfLearning },
-      { path: 'risk-detections', Component: RiskDetections },
-      { path: 'reports', Component: Reports },
-      { path: 'blacklist', Component: Blacklist },
-      { path: 'users', Component: UserManagement },
-      { path: 'points', Component: Points },
-      { path: 'badges', Component: Badges },
-      { path: 'leaderboard', Component: Leaderboard },
-      { path: 'settings', Component: Settings },
-      { path: 'logs', Component: Logs },
-      { path: 'dict', Component: Dict },
-      { path: 'activities', Component: ActivityManagement },
-      { path: 'notifications', Component: Notifications },
+      { index: true, Component: () => <LazyPage Page={Dashboard} /> },
+      { path: 'fraud-cases', Component: () => <LazyPage Page={FraudCases} /> },
+      { path: 'knowledge', Component: () => <LazyPage Page={Knowledge} /> },
+      { path: 'risk-rules', Component: () => <LazyPage Page={RiskRules} /> },
+      { path: 'scenarios', Component: () => <LazyPage Page={Scenarios} /> },
+      { path: 'chat', Component: () => <LazyPage Page={ChatManagement} /> },
+      { path: 'model-config', Component: () => <LazyPage Page={ModelConfig} /> },
+      { path: 'sentiment', Component: () => <LazyPage Page={Sentiment} /> },
+      { path: 'self-learning', Component: () => <LazyPage Page={SelfLearning} /> },
+      { path: 'risk-detections', Component: () => <LazyPage Page={RiskDetections} /> },
+      { path: 'reports', Component: () => <LazyPage Page={Reports} /> },
+      { path: 'blacklist', Component: () => <LazyPage Page={Blacklist} /> },
+      { path: 'users', Component: () => <LazyPage Page={UserManagement} /> },
+      { path: 'points', Component: () => <LazyPage Page={Points} /> },
+      { path: 'badges', Component: () => <LazyPage Page={Badges} /> },
+      { path: 'leaderboard', Component: () => <LazyPage Page={Leaderboard} /> },
+      { path: 'settings', Component: () => <LazyPage Page={Settings} /> },
+      { path: 'logs', Component: () => <LazyPage Page={Logs} /> },
+      { path: 'dict', Component: () => <LazyPage Page={Dict} /> },
+      { path: 'activities', Component: () => <LazyPage Page={ActivityManagement} /> },
+      { path: 'notifications', Component: () => <LazyPage Page={Notifications} /> },
+      { path: 'prizes', Component: () => <LazyPage Page={Prizes} /> },
+      { path: 'campuses', Component: () => <LazyPage Page={CampusManagement} /> },
+      { path: 'help-manual', Component: () => <LazyPage Page={HelpManual} /> },
     ],
   },
   { path: '*', element: <Navigate to="/admin" replace /> },

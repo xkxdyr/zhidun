@@ -142,6 +142,16 @@ export interface BadgeRecord {
   unlockedAt: string;
 }
 
+export interface BadgeDefinition {
+  id: string;
+  name: string;
+  description: string;
+  emoji: string;
+  conditionType: string;
+  conditionValue: string;
+  sortOrder: number;
+}
+
 export interface LeaderboardEntry {
   rank: number;
   userId: string;
@@ -179,17 +189,40 @@ export interface TrendData {
   reports: number;
 }
 
+export interface AiEngineStatus {
+  isOnline: boolean;
+  version: string;
+  avgResponseTime: number;     // ms
+  activeConversations: number;
+  tokenUsageToday: number;
+  tokenUsageMonth: number;
+  tokenLimit: number;
+  tokenUsagePercent: number;   // 0-100
+  successRate: number;         // 0-100
+  ruleEngineCount: number;
+  knowledgeUpdateDate: string;
+  todayApiRequests: number;
+  systemStatus: 'online' | 'degraded' | 'offline';
+  engineLoadPercent: number;   // 0-100
+  activeUsers: number;
+}
+
 export interface DashboardStats {
   userCount: number;
   userCountChange: number;
+  newUsersToday: number;
+  newUsersTodayChange: number;
   activeToday: number;
   activeTodayChange: number;
   riskBlocked: number;
   riskBlockedChange: number;
   reportCount: number;
   reportCountChange: number;
+  pendingReportCount: number;
   pointsIssued: number;
   pointsIssuedChange: number;
+  chatSessionsToday: number;
+  chatSessionsTodayChange: number;
   highRiskEvents: number;
   highRiskEventsChange: number;
   trends: TrendData[];
@@ -389,4 +422,9 @@ export interface SelfLearnMaterial {
   isActive: boolean;
   rollbackVersion?: string;
   fingerprint: string;
+}
+
+export interface SelfLearnMaterialContent {
+  material: SelfLearnMaterial;
+  reviewData?: Record<string, any>;
 }

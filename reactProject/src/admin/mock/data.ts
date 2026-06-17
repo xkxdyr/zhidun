@@ -187,6 +187,12 @@ const badgeDefs = [
   { id: 'points_100', name: '积分新星', emoji: '⭐' },
   { id: 'points_500', name: '反诈卫士', emoji: '🛡️' },
   { id: 'points_1000', name: '守护英雄', emoji: '🦸' },
+  { id: 'points_2000', name: '钻石守护', emoji: '💎' },
+  { id: 'streak_30', name: '全勤标兵', emoji: '🎖️' },
+  { id: 'streak_100', name: '百日坚持', emoji: '🔥' },
+  { id: 'leaderboard_top10', name: '反诈之王', emoji: '👑' },
+  { id: 'invite_5', name: '防诈使者', emoji: '🤝' },
+  { id: 'invite_20', name: '反诈传播大使', emoji: '📢' },
 ];
 
 export const badgeRecords: BadgeRecord[] = Array.from({ length: 50 }, (_, i) => {
@@ -267,14 +273,19 @@ const trendDates = Array.from({ length: 30 }, (_, i) => {
 export const dashboardStats: DashboardStats = {
   userCount: 12856,
   userCountChange: 12.5,
+  newUsersToday: 186,
+  newUsersTodayChange: 23.4,
   activeToday: 2856,
   activeTodayChange: 8.2,
   riskBlocked: 8652,
   riskBlockedChange: 15.3,
   reportCount: 1256,
   reportCountChange: 9.6,
+  pendingReportCount: 32,
   pointsIssued: 32856,
   pointsIssuedChange: 11.7,
+  chatSessionsToday: 1342,
+  chatSessionsTodayChange: 5.8,
   highRiskEvents: 523,
   highRiskEventsChange: -3.1,
   trends: trendDates.map(date => ({
@@ -484,7 +495,7 @@ export const sentimentStats: SentimentStats = {
     { label: '愤怒', value: 488, color: '#dc2626' },
   ],
   trends: Array.from({ length: 14 }, (_, i) => ({
-    date: daysAgo(13 - i).slice(5),
+    date: new Date(Date.now() - (13 - i) * 86400000).toISOString().slice(0, 10),
     positive: Math.floor(Math.random() * 80) + 120,
     negative: Math.floor(Math.random() * 30) + 20,
     anxious: Math.floor(Math.random() * 50) + 30,

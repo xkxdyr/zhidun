@@ -1,11 +1,13 @@
 """聊天、风险检测、举报、黑名单路由 - v2（含流式传输）"""
 import json
 import logging
+import os
 import uuid as _uuid
+import aiofiles
 from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
-from fastapi import APIRouter, Depends, HTTPException, Query, Header
+from fastapi import APIRouter, Depends, HTTPException, Query, Header, UploadFile, File, Form
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, update
@@ -15,15 +17,22 @@ from models.user import User
 from models.interaction import ChatSession, ChatMessage, RiskDetection, Report, Blacklist
 from models.ai import SentimentRecord
 from models.knowledge import FraudType, RiskRule, Scenario
-from schemas import ApiResponse, ChatRequest, ChatResponseData, ReportCreate, BlacklistCreate
+from schemas import ApiResponse, ChatRequest, ChatResponseData, ChatUploadResponse, ReportCreate, BlacklistCreate
 from services.chat_service import (
     detect_risk, detect_fraud_type, build_chat_response,
     build_ai_chat_response, stream_ai_chat_response,
     _analyze_sentiment,
 )
 from services.badge_service import check_and_award_badges
-from config import POINTS_PER_CHAT, POINTS_PER_REPORT, SECRET_KEY, ALGORITHM
+from config import POINTS_PER_CHAT, POINTS_PER_REPORT, SECRET_KEY, ALGORITHM, BASE_DIR
 from models.notification import Notification
+
+# 文件上传目录
+UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
+ALLOWED_EXTENSIONS = {
+    "image": {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"},
+    "voice": {".mp3", ".wav", ".ogg", ".m4a", ".aac", ".amr"},
+}
 
 
 async def _verify_user(authorization: str = Header(None)) -> str:
@@ -56,6 +65,61 @@ def _format_last_message(req: ChatRequest) -> str:
     if req.type == "image":
         return f"📷 {msg[:80]}" if msg.strip() else "📷 图片消息"
     return msg[:100]
+
+
+@router.post("/chat/upload/{user_id}", response_model=ApiResponse)
+async def chat_upload_file(
+    user_id: str,
+    file: UploadFile = File(...),
+    type: str = Form(default="image"),
+    current_user_id: str = Depends(_verify_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """聊天文件上传（图片/语音）"""
+    # 验证用户存在
+    user_result = await db.execute(select(User).where(User.id == current_user_id))
+    user = user_result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+
+    # 验证文件类型
+    if type not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="不支持的文件类型，仅支持 image/voice")
+
+    # 获取文件扩展名
+    _, ext = os.path.splitext(file.filename or "unknown")
+    ext = ext.lower()
+    if ext not in ALLOWED_EXTENSIONS[type]:
+        raise HTTPException(status_code=400, detail=f"不支持的文件格式: {ext}")
+
+    # 确保上传目录存在
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+    # 生成唯一文件名
+    now_str = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    unique_name = f"{type}_{current_user_id[:8]}_{now_str}_{_uuid.uuid4().hex[:8]}{ext}"
+    file_path = os.path.join(UPLOAD_DIR, unique_name)
+
+    # 保存文件
+    try:
+        content = await file.read()
+        async with aiofiles.open(file_path, "wb") as f:
+            await f.write(content)
+    except Exception as e:
+        logger.error(f"文件保存失败: {e}")
+        raise HTTPException(status_code=500, detail="文件保存失败")
+
+    # 返回可访问 URL
+    url = f"/uploads/{unique_name}"
+
+    logger.info(f"文件上传成功: user={current_user_id}, type={type}, file={unique_name}, size={len(content)}")
+
+    return ApiResponse(data={
+        "url": url,
+        "filename": unique_name,
+        "file_type": type,
+        "size": len(content),
+    })
 
 
 @router.post("/chat/{user_id}", response_model=ApiResponse)
@@ -172,6 +236,14 @@ async def chat(user_id: str, req: ChatRequest, current_user_id: str = Depends(_v
         )
         db.add(detection)
 
+    # 命中规则计数 +1
+    if risk and risk.get("rule_id"):
+        await db.execute(
+            update(RiskRule)
+            .where(RiskRule.id == risk["rule_id"])
+            .values(hit_count=RiskRule.hit_count + 1)
+        )
+
     # 更新用户统计
     user.chat_messages_count = (user.chat_messages_count or 0) + 1
     points_earned = 0
@@ -205,7 +277,6 @@ async def chat(user_id: str, req: ChatRequest, current_user_id: str = Depends(_v
     # 高风险时自动生成用户通知
     risk_level = response.get("risk_level", "none")
     if risk_level in ("high", "critical", "medium"):
-        import uuid as _uuid
         risk_label = "极高风险" if risk_level == "critical" else "高风险" if risk_level == "high" else "可疑"
         db.add(Notification(
             id=_uuid.uuid4().hex[:12],
@@ -235,6 +306,11 @@ async def chat(user_id: str, req: ChatRequest, current_user_id: str = Depends(_v
             "created_at": response.get("created_at", now_str),
             "ai_enhanced": response.get("ai_enhanced", False),
             "response_time": response.get("response_time", 0),
+            "sentiment": {
+                "label": sentiment["label"],
+                "confidence": sentiment["confidence"],
+                "advice": sentiment["advice"],
+            },
         },
         "points_earned": points_earned,
         "badge_unlocked": new_badges[0] if new_badges else None,
@@ -353,6 +429,7 @@ async def chat_stream(user_id: str, req: ChatRequest, current_user_id: str = Dep
                                 "show_report": response["show_report"],
                                 "show_emergency": response["show_emergency"],
                                 "quick_replies": response["quick_replies"],
+                                "sentiment": response.get("sentiment"),
                                 "ai_enhanced": True,
                                 "response_time": response.get("response_time", 0),
                             })
@@ -370,6 +447,7 @@ async def chat_stream(user_id: str, req: ChatRequest, current_user_id: str = Dep
                                     "show_report": fallback["show_report"],
                                     "show_emergency": fallback["show_emergency"],
                                     "quick_replies": fallback["quick_replies"],
+                                    "sentiment": fallback.get("sentiment"),
                                     "ai_enhanced": False,
                                     "response_time": 0,
                                 })
@@ -389,6 +467,7 @@ async def chat_stream(user_id: str, req: ChatRequest, current_user_id: str = Dep
                         "show_report": response["show_report"],
                         "show_emergency": response["show_emergency"],
                         "quick_replies": response["quick_replies"],
+                        "sentiment": response.get("sentiment"),
                         "ai_enhanced": False,
                         "response_time": 0,
                     })
@@ -453,6 +532,14 @@ async def _finalize_chat(
         )
         db.add(detection)
 
+    # 命中规则计数 +1（无论风险等级，只要命中规则都累加）
+    if risk and risk.get("rule_id"):
+        await db.execute(
+            update(RiskRule)
+            .where(RiskRule.id == risk["rule_id"])
+            .values(hit_count=RiskRule.hit_count + 1)
+        )
+
     # 更新用户统计
     user.chat_messages_count = (user.chat_messages_count or 0) + 1
     points_earned = 0
@@ -476,6 +563,12 @@ async def _finalize_chat(
         created_at=now_str,
     )
     db.add(sentiment_record)
+    # 将情绪分析结果挂到 response，供 done 事件回传给前端展示
+    response["sentiment"] = {
+        "label": sentiment["label"],
+        "confidence": sentiment["confidence"],
+        "advice": sentiment["advice"],
+    }
 
     await db.commit()
     await db.refresh(user)

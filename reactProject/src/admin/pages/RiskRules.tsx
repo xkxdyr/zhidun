@@ -20,6 +20,7 @@ interface RiskRule {
   level: 'low' | 'medium' | 'high' | 'critical';
   fraudType: string;
   intentType: 'keyword' | 'pattern' | 'context';
+  message?: string;
   status: 'active' | 'inactive';
   hitCount: number;
   precision: number;
@@ -33,6 +34,11 @@ export default function RiskRules() {
   const [levelFilter, setLevelFilter] = useState('');
   const [editRule, setEditRule] = useState<RiskRule | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState({
+    name: '', pattern: '', message: '',
+    intentType: 'keyword', level: 'medium', fraudType: '通用',
+  });
   const [toast, setToast] = useState<{ open: boolean; message: string; severity: 'success' | 'info' | 'warning' | 'error' }>({ open: false, message: '', severity: 'info' });
   const { syncRiskRules } = useAdminSync();
 
@@ -49,6 +55,7 @@ export default function RiskRules() {
         level: r.level || 'medium',
         fraudType: r.fraudType || r.fraud_type || '通用',
         intentType: r.intentType || r.intent_type || 'keyword',
+        message: r.message || '',
         status: r.status || 'active',
         hitCount: r.hitCount || r.hit_count || 0,
         precision: r.precision || 0,
@@ -65,6 +72,62 @@ export default function RiskRules() {
 
   const showToast = (message: string, severity: 'success' | 'info' | 'warning' | 'error' = 'info') => {
     setToast({ open: true, message, severity });
+  };
+
+  const openCreate = () => {
+    setEditRule(null);
+    setForm({ name: '', pattern: '', message: '', intentType: 'keyword', level: 'medium', fraudType: '通用' });
+    setDialogOpen(true);
+  };
+
+  const openEdit = (rule: RiskRule) => {
+    setEditRule(rule);
+    setForm({
+      name: rule.name, pattern: rule.pattern, message: rule.message || '',
+      intentType: rule.intentType, level: rule.level, fraudType: rule.fraudType,
+    });
+    setDialogOpen(true);
+  };
+
+  const handleSave = async () => {
+    if (!form.name.trim() || !form.pattern.trim()) {
+      showToast('规则名称和匹配模式不能为空', 'warning');
+      return;
+    }
+    setSaving(true);
+    const payload = {
+      name: form.name.trim(),
+      pattern: form.pattern.trim(),
+      message: form.message.trim(),
+      intent_type: form.intentType,
+      level: form.level,
+      fraud_type: form.fraudType,
+    };
+    try {
+      if (editRule) {
+        await api.put(`${endpoints.admin.riskRules}/${editRule.id}`, payload);
+        showToast('规则已更新', 'success');
+      } else {
+        await api.post(endpoints.admin.riskRules, payload);
+        showToast('规则已新增', 'success');
+      }
+      setDialogOpen(false);
+      await fetchRules();
+    } catch (e: any) {
+      showToast(e?.response?.data?.detail || '保存失败', 'error');
+    }
+    setSaving(false);
+  };
+
+  const handleDelete = async (id: string) => {
+    if (!window.confirm('确定删除该风险规则吗？')) return;
+    try {
+      await api.delete(`${endpoints.admin.riskRules}/${id}`);
+      setRules(prev => prev.filter(r => r.id !== id));
+      showToast('规则已删除', 'success');
+    } catch {
+      showToast('删除失败', 'error');
+    }
   };
 
   const handleSyncRules = () => {
@@ -136,7 +199,7 @@ export default function RiskRules() {
               同步到客户端
             </Button>
             <Button variant="contained" startIcon={<Plus size={16} />}
-              onClick={() => { setEditRule(null); setDialogOpen(true); }}>
+              onClick={openCreate}>
               新增规则
             </Button>
           </Stack>
@@ -234,8 +297,8 @@ export default function RiskRules() {
                   </TableCell>
                   <TableCell>
                     <Stack direction="row" spacing={0.5}>
-                      <Tooltip title="编辑"><IconButton size="small" onClick={() => { setEditRule(rule); setDialogOpen(true); }}><Edit size={14} /></IconButton></Tooltip>
-                      <Tooltip title="删除"><IconButton size="small" color="error"><Trash2 size={14} /></IconButton></Tooltip>
+                      <Tooltip title="编辑"><IconButton size="small" onClick={() => openEdit(rule)}><Edit size={14} /></IconButton></Tooltip>
+                      <Tooltip title="删除"><IconButton size="small" color="error" onClick={() => handleDelete(rule.id)}><Trash2 size={14} /></IconButton></Tooltip>
                     </Stack>
                   </TableCell>
                 </TableRow>
@@ -254,12 +317,18 @@ export default function RiskRules() {
           </DialogTitle>
           <DialogContent>
             <Stack spacing={2} mt={1}>
-              <TextField label="规则名称" defaultValue={editRule?.name} size="small" fullWidth />
-              <TextField label="匹配模式" defaultValue={editRule?.pattern} size="small" fullWidth
+              <TextField label="规则名称" value={form.name} size="small" fullWidth
+                onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
+              <TextField label="匹配模式" value={form.pattern} size="small" fullWidth
+                onChange={e => setForm(f => ({ ...f, pattern: e.target.value }))}
                 helperText="支持正则表达式，多个模式用 | 分隔" />
+              <TextField label="命中提示消息" value={form.message} size="small" fullWidth multiline minRows={2}
+                onChange={e => setForm(f => ({ ...f, message: e.target.value }))}
+                helperText="命中规则后向用户展示的风险提示" />
               <FormControl size="small" fullWidth>
                 <InputLabel>意图识别类型</InputLabel>
-                <Select defaultValue={editRule?.intentType || 'keyword'} label="意图识别类型">
+                <Select value={form.intentType} label="意图识别类型"
+                  onChange={e => setForm(f => ({ ...f, intentType: e.target.value }))}>
                   <MenuItem value="keyword">关键词匹配</MenuItem>
                   <MenuItem value="pattern">正则模式</MenuItem>
                   <MenuItem value="context">上下文识别</MenuItem>
@@ -267,7 +336,8 @@ export default function RiskRules() {
               </FormControl>
               <FormControl size="small" fullWidth>
                 <InputLabel>风险等级</InputLabel>
-                <Select defaultValue={editRule?.level || 'medium'} label="风险等级">
+                <Select value={form.level} label="风险等级"
+                  onChange={e => setForm(f => ({ ...f, level: e.target.value }))}>
                   <MenuItem value="critical">极高风险</MenuItem>
                   <MenuItem value="high">高风险</MenuItem>
                   <MenuItem value="medium">中风险</MenuItem>
@@ -276,7 +346,8 @@ export default function RiskRules() {
               </FormControl>
               <FormControl size="small" fullWidth>
                 <InputLabel>关联诈骗类型</InputLabel>
-                <Select defaultValue={editRule?.fraudType || '通用'} label="关联诈骗类型">
+                <Select value={form.fraudType} label="关联诈骗类型"
+                  onChange={e => setForm(f => ({ ...f, fraudType: e.target.value }))}>
                   <MenuItem value="通用">通用</MenuItem>
                   <MenuItem value="刷单返利">刷单返利</MenuItem>
                   <MenuItem value="冒充公检法">冒充公检法</MenuItem>
@@ -290,8 +361,11 @@ export default function RiskRules() {
             </Stack>
           </DialogContent>
           <DialogActions>
-            <Button onClick={() => setDialogOpen(false)}>取消</Button>
-            <Button variant="contained" onClick={() => setDialogOpen(false)}>保存</Button>
+            <Button onClick={() => setDialogOpen(false)} disabled={saving}>取消</Button>
+            <Button variant="contained" onClick={handleSave} disabled={saving}
+              startIcon={saving ? <CircularProgress size={14} /> : undefined}>
+              {saving ? '保存中...' : '保存'}
+            </Button>
           </DialogActions>
         </Dialog>
       </Stack>

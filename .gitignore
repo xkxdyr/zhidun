@@ -35,6 +35,8 @@ Thumbs.db
 # Logs
 *.log
 logs/
+backend/backend_err.log
+backend/backend_out.log
 
 # Vite
 reactProject/dist/

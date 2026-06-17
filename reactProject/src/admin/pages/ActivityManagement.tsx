@@ -5,7 +5,7 @@ import {
   Button, Dialog, DialogTitle, DialogContent, DialogActions,
   TextField, FormControl, InputLabel, Select, MenuItem,
   Table, TableHead, TableBody, TableRow, TableCell,
-  TableContainer, Paper, Tooltip, LinearProgress,
+  TableContainer, Paper, Tooltip,
   InputAdornment, Alert, AlertTitle, Grid,
 } from '@mui/material';
 import {
@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { ActivityRecord, ActivityStatus, ActivityType, PaginatedResult } from '../mock/types';
 import { getActivities, createActivity, updateActivity, deleteActivity } from '../mock/api';
+import { LoadingState, ErrorState } from '../components';
 
 const typeConfig: Record<ActivityType, { icon: React.ReactNode; label: string; color: any }> = {
   online: { icon: <Monitor size={12} />, label: '线上活动', color: 'primary' },
@@ -78,15 +79,21 @@ export default function ActivityManagement() {
   const [formData, setFormData] = useState<ActivityFormData>(defaultForm);
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     const filters: Record<string, any> = {};
     if (filterType) filters.type = filterType;
     if (filterStatus) filters.status = filterStatus;
     if (searchKeyword.trim()) filters.keyword = searchKeyword.trim();
-    const res = await getActivities(page, 10, filters);
-    setData(res);
+    try {
+      const res = await getActivities(page, 10, filters);
+      setData(res);
+    } catch {
+      setLoadError('活动数据加载失败，请检查网络连接后重试');
+    }
     setLoading(false);
   }, [page, filterType, filterStatus, searchKeyword]);
 
@@ -356,13 +363,9 @@ export default function ActivityManagement() {
     upcoming: data.list.filter(i => i.status === 'upcoming').length,
   } : null;
 
-  if (loading && !data) {
-    return (
-      <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}>
-        <LinearProgress sx={{ width: 200 }} />
-      </Box>
-    );
-  }
+  if (loading && !data) return <LoadingState variant="circular" text="正在加载活动列表…" />;
+  if (loadError) return <ErrorState message={loadError} onRetry={loadData} />;
+  if (!data) return null;
 
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>

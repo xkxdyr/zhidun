@@ -2,7 +2,7 @@
 import json
 from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
 from models.user import User, Badge, UserBadge
 from models.interaction import Report
 from models.knowledge import Scenario
@@ -56,6 +56,23 @@ async def check_and_award_badges(user: User, db: AsyncSession) -> list[dict]:
                 should_award = user.points >= 1000
             case "points_2000":
                 should_award = user.points >= 2000
+            case "streak_30":
+                should_award = user.streak_days >= 30
+            case "streak_100":
+                should_award = user.streak_days >= 100
+            case "leaderboard_top10":
+                # 检查用户是否在积分排行榜前10名
+                rank_result = await db.execute(
+                    select(func.count())
+                    .select_from(User)
+                    .where(User.status == "active", User.points > user.points)
+                )
+                higher_count = rank_result.scalar()
+                should_award = higher_count < 10
+            case "invite_5":
+                should_award = user.invite_count >= 5
+            case "invite_20":
+                should_award = user.invite_count >= 20
 
         if should_award:
             user_badge = UserBadge(

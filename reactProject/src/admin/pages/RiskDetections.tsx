@@ -1,21 +1,18 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import {
-  Box, Card, CardContent, Typography, Chip, Stack, IconButton,
+  Box, Card, CardContent, Typography, Stack, IconButton,
   Table, TableHead, TableBody, TableRow, TableCell, TableContainer,
   TablePagination, TextField, InputAdornment, Tooltip, Button,
-  Select, MenuItem, FormControl, InputLabel, LinearProgress, Paper, Snackbar, Alert,
+  Select, MenuItem, FormControl, InputLabel, LinearProgress, Paper,
 } from '@mui/material';
 import { Search, Shield, AlertTriangle, CheckCircle, XCircle, Eye, TrendingUp } from 'lucide-react';
-import type { RiskDetectionRecord, PaginatedResult, RiskLevel } from '../mock/types';
+import type { RiskDetectionRecord, PaginatedResult } from '../mock/types';
 import { getRiskDetections, updateRiskDetection } from '../mock/api';
+import { useAdminToast, AdminSnackbar, StatusChip, LoadingState, ErrorState } from '../components';
 
-const riskConfig: Record<RiskLevel | string, { color: any; label: string }> = {
-  critical: { color: 'error', label: '极高' },
-  high: { color: 'warning', label: '高' },
-  medium: { color: 'info', label: '中' },
-  low: { color: 'success', label: '低' },
-  none: { color: 'default', label: '无' },
+const riskLabels: Record<string, string> = {
+  critical: '极高', high: '高', medium: '中', low: '低', none: '无',
 };
 
 export default function RiskDetections() {
@@ -24,36 +21,37 @@ export default function RiskDetections() {
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(10);
   const [filterLevel, setFilterLevel] = useState('');
-  const [snackbar, setSnackbar] = useState({ open: false, message: '', severity: 'success' as any });
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const { toast, showToast, hideToast } = useAdminToast();
 
   useEffect(() => {
     setLoading(true);
+    setLoadError(null);
     const filters = filterLevel ? { riskLevel: filterLevel } : undefined;
     getRiskDetections(page + 1, pageSize, filters).then(res => {
       setData(res);
+      setLoading(false);
+    }).catch(() => {
+      setLoadError('风险检测记录加载失败，请检查网络连接后重试');
       setLoading(false);
     });
   }, [page, pageSize, filterLevel]);
 
   const handleAction = async (id: string, action: string) => {
     await updateRiskDetection(id, { status: 'resolved', action: action as any });
-    setSnackbar({ open: true, message: `已对记录执行「${action}」操作`, severity: 'success' });
+    showToast(`已对记录执行「${action}」操作`, 'success');
     const filters = filterLevel ? { riskLevel: filterLevel } : undefined;
     const res = await getRiskDetections(page + 1, pageSize, filters);
     setData(res);
   };
 
-  const statusConfig = (status: string) => {
-    switch (status) {
-      case 'resolved': return { color: 'success' as any, label: '已处理' };
-      case 'blocked': return { color: 'error' as any, label: '已拦截' };
-      default: return { color: 'warning' as any, label: '待处理' };
-    }
+  const statusLabels: Record<string, string> = {
+    resolved: '已处理', blocked: '已拦截', pending: '待处理',
   };
 
-  if (!data) {
-    return <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}><LinearProgress sx={{ width: 200 }} /></Box>;
-  }
+  if (loading && !data) return <LoadingState variant="circular" text="正在加载风险检测记录…" />;
+  if (loadError) return <ErrorState message={loadError} onRetry={() => setLoading(true)} />;
+  if (!data) return null;
 
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>
@@ -136,9 +134,7 @@ export default function RiskDetections() {
             <TableBody>
               {loading ? (
                 <TableRow><TableCell colSpan={7} align="center"><LinearProgress /></TableCell></TableRow>
-              ) : data.list.map(item => {
-                const rc = riskConfig[item.riskLevel];
-                const sc = statusConfig(item.status);
+              ) : (data.list || []).map(item => {
                 return (
                   <TableRow key={item.id} hover sx={{ bgcolor: item.riskLevel === 'critical' ? 'error.lighter' : item.riskLevel === 'high' ? 'warning.lighter' : 'inherit' }}>
                     <TableCell>
@@ -150,7 +146,7 @@ export default function RiskDetections() {
                       </Typography>
                     </TableCell>
                     <TableCell>
-                      <Chip label={rc.label} color={rc.color} size="small" sx={{ height: 22, fontSize: 11 }} />
+                      <StatusChip status={item.riskLevel} customLabel={riskLabels[item.riskLevel]} />
                     </TableCell>
                     <TableCell>
                       <Typography variant="body2">{item.fraudTypeName}</Typography>
@@ -159,7 +155,7 @@ export default function RiskDetections() {
                       <Typography variant="caption" color="text.secondary">{item.detectedAt}</Typography>
                     </TableCell>
                     <TableCell>
-                      <Chip label={sc.label} color={sc.color} size="small" sx={{ height: 22, fontSize: 11 }} />
+                      <StatusChip status={item.status} customLabel={statusLabels[item.status] || item.status} />
                     </TableCell>
                     <TableCell align="center">
                       <Stack direction="row" spacing={0.5} justifyContent="center">
@@ -191,9 +187,7 @@ export default function RiskDetections() {
         </TableContainer>
       </Stack>
 
-      <Snackbar open={snackbar.open} autoHideDuration={3000} onClose={() => setSnackbar(s => ({ ...s, open: false }))} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>
-        <Alert severity={snackbar.severity} variant="filled" sx={{ width: '100%' }}>{snackbar.message}</Alert>
-      </Snackbar>
+      <AdminSnackbar toast={toast} onClose={hideToast} />
     </motion.div>
   );
 }

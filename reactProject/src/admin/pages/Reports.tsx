@@ -10,6 +10,7 @@ import {
 import { Search, Eye, Clock, CheckCircle, XCircle, Filter, AlertTriangle, Globe } from 'lucide-react';
 import type { ReportRecord, PaginatedResult } from '../mock/types';
 import { getReports, updateReport } from '../mock/api';
+import { LoadingState, ErrorState } from '../components';
 
 export default function Reports() {
   const [data, setData] = useState<PaginatedResult<ReportRecord> | null>(null);
@@ -19,14 +20,19 @@ export default function Reports() {
   const [keyword, setKeyword] = useState('');
   const [selected, setSelected] = useState<ReportRecord | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     setLoading(true);
+    setLoadError(null);
     const filters: any = {};
     if (filterStatus) filters.status = filterStatus;
     if (keyword.trim()) filters.keyword = keyword.trim();
     getReports(page, 10, filters).then(res => {
       setData(res);
+      setLoading(false);
+    }).catch(() => {
+      setLoadError('举报数据加载失败，请检查网络连接后重试');
       setLoading(false);
     });
   }, [page, filterStatus, keyword]);
@@ -61,13 +67,9 @@ export default function Reports() {
     return <Chip label={m.label} size="small" color={m.color} sx={{ height: 20, fontSize: 11 }} />;
   };
 
-  if (loading || !data) {
-    return (
-      <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}>
-        <LinearProgress sx={{ width: 200 }} />
-      </Box>
-    );
-  }
+  if (loading && !data) return <LoadingState variant="circular" text="正在加载举报列表…" />;
+  if (loadError) return <ErrorState message={loadError} onRetry={() => setLoading(true)} />;
+  if (!data) return null;
 
   // Stats
   const pendingCount = data.list.filter(r => r.status === 'pending').length;
@@ -148,7 +150,7 @@ export default function Reports() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {data.list.map(item => {
+              {(data.list || []).map(item => {
                 const tc = typeConfig(item.type);
                 return (
                   <TableRow key={item.id} hover>

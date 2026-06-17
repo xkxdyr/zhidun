@@ -32,6 +32,9 @@ class User(Base):
     reported_items: Mapped[int] = mapped_column(Integer, default=0)
     chat_messages_count: Mapped[int] = mapped_column(Integer, default=0)
     knowledge_viewed: Mapped[str] = mapped_column(Text, default="")  # JSON list of fraud type IDs
+    ref_code: Mapped[str] = mapped_column(String(20), default="", index=True)  # 个人邀请码
+    referrer_id: Mapped[str] = mapped_column(String(32), default="")  # 邀请人ID
+    invite_count: Mapped[int] = mapped_column(Integer, default=0)  # 成功邀请人数
     streak_days: Mapped[int] = mapped_column(Integer, default=0)
     last_active_at: Mapped[str] = mapped_column(String(20), default="")
     created_at: Mapped[str] = mapped_column(String(20), default="")
@@ -39,6 +42,7 @@ class User(Base):
 
     user_badges: Mapped[list["UserBadge"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     points_records: Mapped[list["PointsRecord"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    exchange_records: Mapped[list["ExchangeRecord"]] = relationship(back_populates="user", cascade="all, delete-orphan")
 
 
 class Badge(Base):
@@ -76,3 +80,32 @@ class PointsRecord(Base):
     created_at: Mapped[str] = mapped_column(String(20), default="")
 
     user: Mapped["User"] = relationship(back_populates="points_records")
+
+
+class Campus(Base):
+    """校园/组织"""
+    __tablename__ = "campuses"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=gen_id)
+    name: Mapped[str] = mapped_column(String(100), unique=True, index=True)
+    description: Mapped[str] = mapped_column(String(500), default="")
+    cover_color: Mapped[str] = mapped_column(String(20), default="#4F6EF7")
+    created_by: Mapped[str] = mapped_column(String(32), default="")
+    member_count: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active / inactive
+    created_at: Mapped[str] = mapped_column(String(20), default="")
+
+    members: Mapped[list["CampusMember"]] = relationship(back_populates="campus", cascade="all, delete-orphan")
+
+
+class CampusMember(Base):
+    """校园成员"""
+    __tablename__ = "campus_members"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=gen_id)
+    campus_id: Mapped[str] = mapped_column(String(32), ForeignKey("campuses.id"), index=True)
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id"), index=True)
+    joined_at: Mapped[str] = mapped_column(String(20), default="")
+
+    campus: Mapped["Campus"] = relationship(back_populates="members")
+    user: Mapped["User"] = relationship()

@@ -5,12 +5,13 @@ import {
   Table, TableHead, TableBody, TableRow, TableCell, TableContainer,
   TablePagination, TextField, InputAdornment, Tooltip, Button,
   LinearProgress, Paper, Dialog, DialogTitle, DialogContent,
-  DialogActions, FormControl, InputLabel, Select, MenuItem, Snackbar, Alert,
+  DialogActions, FormControl, InputLabel, Select, MenuItem,
 } from '@mui/material';
 import { Search, Plus, Eye, Edit2, Trash2, Shield, AlertTriangle, TrendingUp } from 'lucide-react';
 import type { PaginatedResult } from '../mock/types';
 import { getFraudCases, createFraudCase, updateFraudCase, deleteFraudCase } from '../mock/api';
 import { api, endpoints } from '../../shared/services/apiService';
+import { useAdminToast, AdminSnackbar, LoadingState, ErrorState } from '../components';
 
 interface FraudCaseItem {
   id: string;
@@ -49,7 +50,8 @@ export default function FraudCases() {
   const [selected, setSelected] = useState<FraudCaseItem | null>(null);
   const [editForm, setEditForm] = useState(EMPTY_CASE);
   const [saving, setSaving] = useState(false);
-  const [toast, setToast] = useState<{ open: boolean; message: string; severity: 'success' | 'error' | 'info' }>({ open: false, message: '', severity: 'info' });
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const { toast, showToast, hideToast } = useAdminToast();
 
   // Load fraud types for dropdown
   useEffect(() => {
@@ -63,6 +65,7 @@ export default function FraudCases() {
 
   const fetchData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const filters: Record<string, any> = {};
       if (keyword.trim()) filters.keyword = keyword.trim();
@@ -86,7 +89,7 @@ export default function FraudCases() {
       };
       setData(enriched);
     } catch {
-      setToast({ open: true, message: '获取案例列表失败', severity: 'error' });
+      setLoadError('案例列表加载失败，请检查网络连接后重试');
     }
     setLoading(false);
   }, [page, pageSize, keyword, filterType, fraudTypes]);
@@ -121,7 +124,7 @@ export default function FraudCases() {
           summary: editForm.summary,
           loss: editForm.loss,
         });
-        setToast({ open: true, message: '案例创建成功', severity: 'success' });
+        showToast('案例创建成功', 'success');
       } else if (selected) {
         await updateFraudCase(selected.id, {
           fraud_type_id: editForm.fraudTypeId,
@@ -129,12 +132,12 @@ export default function FraudCases() {
           summary: editForm.summary,
           loss: editForm.loss,
         });
-        setToast({ open: true, message: '案例更新成功', severity: 'success' });
+        showToast('案例更新成功', 'success');
       }
       setEditOpen(false);
       fetchData();
     } catch (e: any) {
-      setToast({ open: true, message: e?.message || '保存失败', severity: 'error' });
+      showToast(e?.message || '保存失败', 'error');
     } finally {
       setSaving(false);
     }
@@ -144,16 +147,16 @@ export default function FraudCases() {
     if (!window.confirm(`确定删除案例「${item.title}」？`)) return;
     try {
       await deleteFraudCase(item.id);
-      setToast({ open: true, message: '案例已删除', severity: 'info' });
+      showToast('案例已删除', 'info');
       fetchData();
     } catch (e: any) {
-      setToast({ open: true, message: e?.message || '删除失败', severity: 'error' });
+      showToast(e?.message || '删除失败', 'error');
     }
   }
 
-  if (!data) {
-    return <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}><LinearProgress sx={{ width: 200 }} /></Box>;
-  }
+  if (loading && !data) return <LoadingState variant="circular" text="正在加载案例列表…" />;
+  if (loadError) return <ErrorState message={loadError} onRetry={fetchData} />;
+  if (!data) return null;
 
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>
@@ -227,9 +230,9 @@ export default function FraudCases() {
             <TableBody>
               {loading ? (
                 <TableRow><TableCell colSpan={6} align="center"><LinearProgress /></TableCell></TableRow>
-              ) : data.list.length === 0 ? (
+              ) : (data.list || []).length === 0 ? (
                 <TableRow><TableCell colSpan={6} align="center"><Typography variant="body2" color="text.secondary" py={3}>暂无案例</Typography></TableCell></TableRow>
-              ) : data.list.map(item => (
+              ) : (data.list || []).map(item => (
                 <TableRow key={item.id} hover>
                   <TableCell>
                     <Typography variant="body2" fontWeight={600}>{item.title}</Typography>
@@ -332,9 +335,7 @@ export default function FraudCases() {
         </Dialog>
 
         {/* Toast */}
-        <Snackbar open={toast.open} autoHideDuration={3000} onClose={() => setToast(t => ({ ...t, open: false }))} anchorOrigin={{ vertical: 'top', horizontal: 'center' }}>
-          <Alert onClose={() => setToast(t => ({ ...t, open: false }))} severity={toast.severity} variant="filled" sx={{ width: '100%' }}>{toast.message}</Alert>
-        </Snackbar>
+        <AdminSnackbar toast={toast} onClose={hideToast} />
       </Stack>
     </motion.div>
   );

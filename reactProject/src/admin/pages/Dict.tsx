@@ -16,6 +16,7 @@ interface DictItem {
   value: string;
   description: string;
   color?: string;
+  sort_order?: number;
 }
 
 const categoryIcons: Record<string, React.ComponentType<any>> = {
@@ -28,15 +29,30 @@ const categoryIcons: Record<string, React.ComponentType<any>> = {
   '情感标签': Database,
 };
 
+const presetCategories = ['风险等级', '举报类型', '举报状态', '黑名单类型', '积分类型', '模型状态', '情感标签'];
+
 export default function Dict() {
   const [dict, setDict] = useState<DictItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
   const [activeTab, setActiveTab] = useState(0);
   const [addOpen, setAddOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [selected, setSelected] = useState<DictItem | null>(null);
   const [toast, setToast] = useState<{ open: boolean; message: string; severity: 'success' | 'info' | 'warning' | 'error' }>({ open: false, message: '', severity: 'info' });
+
+  // 新增表单
+  const [addCategory, setAddCategory] = useState('');
+  const [addLabel, setAddLabel] = useState('');
+  const [addValue, setAddValue] = useState('');
+  const [addDescription, setAddDescription] = useState('');
+
+  // 编辑表单
+  const [editCategory, setEditCategory] = useState('');
+  const [editLabel, setEditLabel] = useState('');
+  const [editValue, setEditValue] = useState('');
+  const [editDescription, setEditDescription] = useState('');
 
   const fetchDict = useCallback(async () => {
     setLoading(true);
@@ -50,6 +66,7 @@ export default function Dict() {
         value: d.value || '',
         description: d.description || '',
         color: d.color || undefined,
+        sort_order: d.sort_order ?? 0,
       }));
       setDict(items);
     } catch (e) {
@@ -64,17 +81,89 @@ export default function Dict() {
     setToast({ open: true, message, severity });
   };
 
+  // ---- 新增 ----
+  const openAddDialog = () => {
+    setAddCategory('');
+    setAddLabel('');
+    setAddValue('');
+    setAddDescription('');
+    setAddOpen(true);
+  };
+
+  const handleAdd = async () => {
+    if (!addCategory || !addLabel || !addValue) {
+      showToast('请填写所属分类、标签名称和值', 'warning');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await api.post(endpoints.admin.dict, {
+        category: addCategory,
+        label: addLabel,
+        value: addValue,
+        description: addDescription,
+      });
+      showToast('字典项添加成功！', 'success');
+      setAddOpen(false);
+      fetchDict();
+    } catch (e: any) {
+      showToast(e.message || '添加失败', 'error');
+    }
+    setSubmitting(false);
+  };
+
+  // ---- 编辑 ----
+  const openEditDialog = (item: DictItem) => {
+    setSelected(item);
+    setEditCategory(item.category);
+    setEditLabel(item.label);
+    setEditValue(item.value);
+    setEditDescription(item.description);
+    setEditOpen(true);
+  };
+
+  const handleEdit = async () => {
+    if (!selected || !editCategory || !editLabel || !editValue) {
+      showToast('请填写所属分类、标签名称和值', 'warning');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await api.put(endpoints.admin.dictById(selected.id), {
+        category: editCategory,
+        label: editLabel,
+        value: editValue,
+        description: editDescription,
+      });
+      showToast('字典项修改已保存！', 'success');
+      setEditOpen(false);
+      setSelected(null);
+      fetchDict();
+    } catch (e: any) {
+      showToast(e.message || '修改失败', 'error');
+    }
+    setSubmitting(false);
+  };
+
+  // ---- 删除 ----
   const handleDelete = (item: DictItem) => {
     setSelected(item);
     setDeleteOpen(true);
   };
 
-  const confirmDelete = () => {
+  const confirmDelete = async () => {
     if (!selected) return;
-    setDict(dict.filter(d => d.id !== selected.id));
-    showToast(`已删除字典项：${selected.label}`, 'success');
-    setDeleteOpen(false);
-    setSelected(null);
+    setSubmitting(true);
+    try {
+      await api.delete(endpoints.admin.dictById(selected.id));
+      showToast(`已删除字典项：${selected.label}`, 'success');
+      setDeleteOpen(false);
+      setSelected(null);
+      fetchDict();
+    } catch (e: any) {
+      showToast(e.message || '删除失败', 'error');
+    }
+    setSubmitting(false);
   };
 
   const categories = Array.from(new Set(dict.map(d => d.category)));
@@ -99,7 +188,7 @@ export default function Dict() {
               系统枚举值、状态码、分类标签的集中管理
             </Typography>
           </Box>
-          <Button variant="contained" startIcon={<Plus size={16} />} onClick={() => setAddOpen(true)}>新增字典项</Button>
+          <Button variant="contained" startIcon={<Plus size={16} />} onClick={openAddDialog}>新增字典项</Button>
         </Box>
 
         {/* Category Tabs */}
@@ -152,7 +241,7 @@ export default function Dict() {
                             <Typography variant="caption" color="text.disabled" sx={{ display: 'block', mt: 0.2 }}>{item.description}</Typography>
                           </Box>
                           <Stack direction="row" spacing={0.5} flexShrink={0}>
-                            <IconButton size="small" sx={{ color: 'warning.main' }} onClick={() => { setSelected(item); setEditOpen(true); }}>
+                            <IconButton size="small" sx={{ color: 'warning.main' }} onClick={() => openEditDialog(item)}>
                               <Edit2 size={12} />
                             </IconButton>
                             <IconButton size="small" sx={{ color: 'error.main' }} onClick={() => handleDelete(item)}>
@@ -176,21 +265,21 @@ export default function Dict() {
             <Stack spacing={2}>
               <FormControl fullWidth size="small">
                 <InputLabel>所属分类</InputLabel>
-                <Select defaultValue="" label="所属分类">
-                  {categories.map(cat => (
+                <Select value={addCategory} label="所属分类" onChange={e => setAddCategory(e.target.value)}>
+                  {presetCategories.map(cat => (
                     <MenuItem key={cat} value={cat}>{cat}</MenuItem>
                   ))}
                 </Select>
               </FormControl>
-              <TextField label="标签名称" fullWidth size="small" />
-              <TextField label="值 (value)" fullWidth size="small" />
-              <TextField label="描述" fullWidth size="small" multiline rows={2} />
+              <TextField label="标签名称" fullWidth size="small" value={addLabel} onChange={e => setAddLabel(e.target.value)} />
+              <TextField label="值 (value)" fullWidth size="small" value={addValue} onChange={e => setAddValue(e.target.value)} />
+              <TextField label="描述" fullWidth size="small" multiline rows={2} value={addDescription} onChange={e => setAddDescription(e.target.value)} />
             </Stack>
           </DialogContent>
           <DialogActions>
             <Button onClick={() => setAddOpen(false)}>取消</Button>
-            <Button variant="contained" onClick={() => { showToast('字典项添加成功！', 'success'); setAddOpen(false); }}>
-              确认添加
+            <Button variant="contained" onClick={handleAdd} disabled={submitting}>
+              {submitting ? <CircularProgress size={20} /> : '确认添加'}
             </Button>
           </DialogActions>
         </Dialog>
@@ -202,15 +291,23 @@ export default function Dict() {
               <DialogTitle sx={{ fontWeight: 700 }}>编辑字典项</DialogTitle>
               <DialogContent dividers>
                 <Stack spacing={2}>
-                  <TextField label="标签名称" fullWidth size="small" defaultValue={selected.label} />
-                  <TextField label="值 (value)" fullWidth size="small" defaultValue={selected.value} />
-                  <TextField label="描述" fullWidth size="small" multiline rows={2} defaultValue={selected.description} />
+                  <FormControl fullWidth size="small">
+                    <InputLabel>所属分类</InputLabel>
+                    <Select value={editCategory} label="所属分类" onChange={e => setEditCategory(e.target.value)}>
+                      {presetCategories.map(cat => (
+                        <MenuItem key={cat} value={cat}>{cat}</MenuItem>
+                      ))}
+                    </Select>
+                  </FormControl>
+                  <TextField label="标签名称" fullWidth size="small" value={editLabel} onChange={e => setEditLabel(e.target.value)} />
+                  <TextField label="值 (value)" fullWidth size="small" value={editValue} onChange={e => setEditValue(e.target.value)} />
+                  <TextField label="描述" fullWidth size="small" multiline rows={2} value={editDescription} onChange={e => setEditDescription(e.target.value)} />
                 </Stack>
               </DialogContent>
               <DialogActions>
                 <Button onClick={() => setEditOpen(false)}>取消</Button>
-                <Button variant="contained" onClick={() => { showToast('字典项修改已保存！', 'success'); setEditOpen(false); }}>
-                  保存修改
+                <Button variant="contained" onClick={handleEdit} disabled={submitting}>
+                  {submitting ? <CircularProgress size={20} /> : '保存修改'}
                 </Button>
               </DialogActions>
             </>
@@ -229,7 +326,9 @@ export default function Dict() {
           </DialogContent>
           <DialogActions>
             <Button onClick={() => setDeleteOpen(false)}>取消</Button>
-            <Button variant="contained" color="error" onClick={confirmDelete}>确认删除</Button>
+            <Button variant="contained" color="error" onClick={confirmDelete} disabled={submitting}>
+              {submitting ? <CircularProgress size={20} /> : '确认删除'}
+            </Button>
           </DialogActions>
         </Dialog>
 

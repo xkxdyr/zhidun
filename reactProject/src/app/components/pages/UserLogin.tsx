@@ -1,19 +1,31 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router';
-import { Shield, Eye, EyeOff, LogIn, UserPlus, User } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { useNavigate, useSearchParams } from 'react-router';
+import { Shield, Eye, EyeOff, LogIn, UserPlus, User, Gift } from 'lucide-react';
 import { useAppStore } from '../../store/appStore';
 
 export default function UserLogin() {
   const { login, register, guestLogin } = useAppStore();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const inviteRef = (searchParams.get('ref') || '').trim();
+  const fromInvite = searchParams.get('from') === 'invite';
+
+  const [mode, setMode] = useState<'login' | 'register'>(fromInvite ? 'register' : 'login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [nickname, setNickname] = useState('');
+  const [refCode, setRefCode] = useState(inviteRef);
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (fromInvite) {
+      setMode('register');
+      if (inviteRef) setRefCode(inviteRef);
+    }
+  }, [inviteRef, fromInvite]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -33,7 +45,7 @@ export default function UserLogin() {
       if (mode === 'login') {
         await login(username.trim(), password);
       } else {
-        await register(username.trim(), password, nickname.trim() || undefined);
+        await register(username.trim(), password, nickname.trim() || undefined, refCode.trim() || undefined);
       }
       navigate('/');
     } catch (err: any) {
@@ -54,7 +66,7 @@ export default function UserLogin() {
     setError('');
     setLoading(true);
     try {
-      await guestLogin();
+      await guestLogin(refCode.trim() || undefined);
       navigate('/');
     } catch (err: any) {
       setError(err?.message || '游客登录失败');
@@ -82,6 +94,20 @@ export default function UserLogin() {
             智能反诈对话系统
           </p>
         </div>
+
+        {/* 邀请提示 */}
+        {inviteRef && fromInvite && (
+          <div
+            className="mb-4 px-4 py-3 rounded-xl flex items-center gap-3"
+            style={{ background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.3)' }}
+          >
+            <Gift size={20} className="text-amber-500 flex-shrink-0" />
+            <div className="text-xs">
+              <p className="font-semibold" style={{ color: '#b45309' }}>好友邀请你加入智盾反诈</p>
+              <p style={{ color: '#92400e' }}>注册后双方各获得 <strong>30 积分</strong> 奖励！</p>
+            </div>
+          </div>
+        )}
 
         {/* Card */}
         <div
@@ -147,24 +173,49 @@ export default function UserLogin() {
             </div>
 
             {mode === 'register' && (
-              <div>
-                <label className="text-xs font-medium mb-1 block" style={{ color: 'var(--muted-foreground)' }}>
-                  昵称（可选）
-                </label>
-                <input
-                  type="text"
-                  value={nickname}
-                  onChange={e => setNickname(e.target.value)}
-                  placeholder="给自己取个名字"
-                  disabled={loading}
-                  className="w-full px-4 py-2.5 rounded-xl text-sm outline-none transition-all border"
-                  style={{
-                    background: 'var(--background)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--foreground)',
-                  }}
-                />
-              </div>
+              <>
+                <div>
+                  <label className="text-xs font-medium mb-1 block" style={{ color: 'var(--muted-foreground)' }}>
+                    昵称（可选）
+                  </label>
+                  <input
+                    type="text"
+                    value={nickname}
+                    onChange={e => setNickname(e.target.value)}
+                    placeholder="给自己取个名字"
+                    disabled={loading}
+                    className="w-full px-4 py-2.5 rounded-xl text-sm outline-none transition-all border"
+                    style={{
+                      background: 'var(--background)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--foreground)',
+                    }}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium mb-1 block" style={{ color: 'var(--muted-foreground)' }}>
+                    邀请码（可选）
+                  </label>
+                  <input
+                    type="text"
+                    value={refCode}
+                    onChange={e => setRefCode(e.target.value)}
+                    placeholder="输入好友的邀请码"
+                    disabled={loading || !!inviteRef}
+                    className="w-full px-4 py-2.5 rounded-xl text-sm outline-none transition-all border font-mono tracking-wider"
+                    style={{
+                      background: inviteRef ? 'var(--muted)' : 'var(--background)',
+                      borderColor: inviteRef ? 'var(--primary)' : 'var(--border)',
+                      color: 'var(--foreground)',
+                    }}
+                  />
+                  {inviteRef && (
+                    <p className="text-[10px] mt-1" style={{ color: 'var(--primary)' }}>
+                      已自动填入好友的邀请码 ✓
+                    </p>
+                  )}
+                </div>
+              </>
             )}
 
             <div>

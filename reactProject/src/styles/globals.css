@@ -31,6 +31,63 @@ h1, h2, h3, h4 {
   font-family: 'Noto Sans SC', sans-serif;
 }
 
+/* ── Accessibility: Focus visible indicator (WCAG 2.4.7) ── */
+*:focus-visible {
+  outline: 2px solid var(--primary, #4F6EF7);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* ── Accessibility: Skip-to-content link (WCAG 2.4.1) ── */
+.skip-to-content {
+  position: absolute;
+  top: -100%;
+  left: 8px;
+  z-index: 9999;
+  padding: 8px 16px;
+  background: var(--primary, #4F6EF7);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 500;
+  border-radius: 6px;
+  text-decoration: none;
+  transition: top 0.2s ease;
+}
+.skip-to-content:focus {
+  top: 8px;
+}
+
+/* ── Accessibility: Reduced motion (WCAG 2.3.3) ── */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .animate-slide-in,
+  .animate-fade-in-up,
+  .skeleton-shimmer {
+    animation: none !important;
+  }
+}
+
+/* ── Screen reader only utility ── */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}
+
 /* Slide-in animation for mobile menu */
 @keyframes slideInLeft {
   from {

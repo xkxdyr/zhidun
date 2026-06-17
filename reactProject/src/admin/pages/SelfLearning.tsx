@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { motion } from 'motion/react';
 import {
   Box, Card, CardContent, Typography, Tabs, Tab, Table, TableBody,
@@ -6,12 +6,13 @@ import {
   IconButton, Tooltip, Dialog, DialogTitle, DialogContent, DialogActions,
   TextField, Select, MenuItem, FormControl, InputLabel, FormGroup,
   FormControlLabel, Switch, Slider, Alert, Paper, LinearProgress, Divider,
-  TablePagination, Snackbar,
+  TablePagination, Snackbar, Badge, Checkbox,
 } from '@mui/material';
 import {
   Brain, Play, Pause, Plus, Eye, CheckCircle, XCircle, Search,
-  RefreshCw, History, Shield, AlertTriangle, Database, FileText,
+  RefreshCw, RotateCcw, History, Shield, AlertTriangle, Database, FileText,
   GitBranch, ArrowLeft, Filter, Zap, Rocket, Layers, BarChart3,
+  Trash2, Inbox, Activity,
 } from 'lucide-react';
 import type {
   SelfLearnTask, SelfLearnReviewItem, SelfLearnMaterial,
@@ -21,6 +22,7 @@ import {
   getSelfLearnTasks, getSelfLearnReviews, getSelfLearnMaterials,
   updateSelfLearnTask, createSelfLearnTask, reviewSelfLearnItem,
   getModelConfigs, rollbackMaterial, startSelfLearnTask, stopSelfLearnTask,
+  deleteSelfLearnTask, reviewSelfLearnItemsBatch,
 } from '../mock/api';
 import type { ModelConfig } from '../mock/types';
 
@@ -67,6 +69,7 @@ export default function SelfLearning() {
   const [revRows, setRevRows] = useState(10);
   const [revTotal, setRevTotal] = useState(0);
   const [revStatusFilter, setRevStatusFilter] = useState<SelfLearnReviewStatus | ''>('');
+  const [revTaskFilter, setRevTaskFilter] = useState('');
 
   // material pagination
   const [matPage, setMatPage] = useState(0);
@@ -84,6 +87,9 @@ export default function SelfLearning() {
   const [reviewComment, setReviewComment] = useState('');
   const [snackbar, setSnackbar] = useState('');
 
+  // 批量审核
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+
   // new task form
   const [newTask, setNewTask] = useState({
     name: '', modelId: '', sourceTypes: ['fraud_case'] as SelfLearnGenerateType[],
@@ -93,20 +99,26 @@ export default function SelfLearning() {
 
   const fetchData = useCallback(async () => {
     setLoading(true);
-    const [t, m] = await Promise.all([getSelfLearnTasks(), getModelConfigs()]);
-    setTasks(t);
-    setModels(m);
-    // 获取待审核数量
     try {
-      const pendingRes = await getSelfLearnReviews(1, 1, { status: 'pending' });
-      setPendingCount(pendingRes.total);
-    } catch { /* ignore */ }
+      const [t, m] = await Promise.all([getSelfLearnTasks(), getModelConfigs()]);
+      setTasks(t || []);
+      setModels(m || []);
+      // 获取待审核数量
+      try {
+        const pendingRes = await getSelfLearnReviews(1, 1, { status: 'pending' });
+        setPendingCount(pendingRes.total);
+      } catch { /* ignore */ }
+    } catch {
+      setTasks([]);
+      setModels([]);
+    }
     setLoading(false);
   }, []);
 
-  const fetchReviews = useCallback(async (page = 0, pageSize = 10, status: SelfLearnReviewStatus | '' = '') => {
+  const fetchReviews = useCallback(async (page = 0, pageSize = 10, status: SelfLearnReviewStatus | '' = '', taskId = '') => {
     const filters: Record<string, any> = {};
     if (status) filters.status = status;
+    if (taskId) filters.task_id = taskId;
     const r = await getSelfLearnReviews(page + 1, pageSize, filters);
     setReviews(r.list);
     setRevTotal(r.total);
@@ -124,14 +136,58 @@ export default function SelfLearning() {
   useEffect(() => { if (tabKey === 'reviews') fetchReviews(); }, [tabKey, fetchReviews]);
   useEffect(() => { if (tabKey === 'materials') fetchMaterials(); }, [tabKey, fetchMaterials]);
 
+  // ---- 运行中任务自动轮询 ----
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const hasRunning = tasks.some(t => t.status === 'running');
+
+  useEffect(() => {
+    if (hasRunning && tabKey === 'tasks') {
+      if (!pollRef.current) {
+        pollRef.current = setInterval(async () => {
+          try {
+            const updated = await getSelfLearnTasks();
+            if (updated) {
+              setTasks(updated);
+              // 如果所有任务都完成了，停止轮询并更新统计数据
+              if (!updated.some(t => t.status === 'running')) {
+                fetchData(); // 全量刷新一次统计数据
+              }
+            }
+          } catch { /* ignore poll errors */ }
+        }, 5000);
+      }
+    } else {
+      if (pollRef.current) {
+        clearInterval(pollRef.current);
+        pollRef.current = null;
+      }
+    }
+    return () => {
+      if (pollRef.current) {
+        clearInterval(pollRef.current);
+        pollRef.current = null;
+      }
+    };
+  }, [hasRunning, tabKey, fetchData]);
+
   const handleTaskAction = async (task: SelfLearnTask, action: string) => {
     let updated: SelfLearnTask | undefined;
     if (action === 'start') updated = await startSelfLearnTask(task.id);
     else if (action === 'stop') updated = await stopSelfLearnTask(task.id);
     else if (action === 'toggle') updated = await updateSelfLearnTask(task.id, { enabled: !task.enabled });
     if (updated) {
-      setTasks(prev => prev.map(t => t.id === updated!.id ? updated! : t));
-      setSnackbar(action === 'start' ? '学习任务已启动' : action === 'stop' ? '已暂停任务' : '开关状态已更新');
+      setTasks(prev => prev.map(t => t.id === updated!.id ? { ...t, ...updated! } : t));
+      const startMsg = task.status === 'completed' ? '任务已重新启动' : task.status === 'paused' ? '任务已继续运行' : '学习任务已启动';
+      setSnackbar(action === 'start' ? startMsg : action === 'stop' ? '已暂停任务' : '开关状态已更新');
+    }
+  };
+
+  const handleDeleteTask = async (task: SelfLearnTask) => {
+    if (task.status === 'running') { setSnackbar('运行中的任务不能删除，请先停止'); return; }
+    const ok = await deleteSelfLearnTask(task.id);
+    if (ok) {
+      setTasks(prev => prev.filter(t => t.id !== task.id));
+      setSnackbar(`任务 ${task.name} 已删除`);
     }
   };
 
@@ -160,8 +216,10 @@ export default function SelfLearning() {
     if (!selectedReview) return;
     const updated = await reviewSelfLearnItem(selectedReview.id, status, reviewComment);
     if (updated) {
-      setReviews(prev => prev.map(r => r.id === updated.id ? updated : r));
-      setSnackbar(status === 'approved' ? '已通过审核，加入素材库' : '已驳回');
+      setReviews(prev => prev.map(r => r.id === updated.id ? { ...r, ...updated } : r));
+      const mergedTo = (updated as any).merged_to;
+      const mergeNote = mergedTo ? ` → 已合并至 ${mergedTo}` : '';
+      setSnackbar(status === 'approved' ? `已通过审核${mergeNote}` : '已驳回');
     }
     setReviewDialog(false);
     setReviewComment('');
@@ -172,6 +230,45 @@ export default function SelfLearning() {
     await rollbackMaterial(material.id, rv);
     setMaterials(prev => prev.map(m => m.id === material.id ? { ...m, isActive: false, rollbackVersion: rv } : m));
     setSnackbar(`素材已回退至版本 ${rv}`);
+  };
+
+  // ---- 批量审核 ----
+  const toggleSelect = (id: string) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    const pendingItems = reviews.filter(r => r.status === 'pending');
+    if (pendingItems.length === 0) return;
+    if (selectedIds.size === pendingItems.length) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(pendingItems.map(r => r.id)));
+    }
+  };
+
+  const handleBatchReview = async (status: 'approved' | 'rejected') => {
+    if (selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds);
+    try {
+      const result = await reviewSelfLearnItemsBatch(ids, status, status === 'approved' ? '批量通过' : '批量驳回');
+      const label = status === 'approved' ? '通过' : '驳回';
+      const mergeNote = status === 'approved' ? '，已同步合并至业务库' : '';
+      let msg = `批量审核${label}完成：${result.successCount} 条生效${mergeNote}`;
+      if (result.skipCount > 0) msg += `，${result.skipCount} 条跳过`;
+      if (result.failCount > 0) msg += `，${result.failCount} 条失败`;
+      setSnackbar(msg);
+      setSelectedIds(new Set());
+      fetchReviews(revPage, revRows, revStatusFilter, revTaskFilter);
+    } catch (e: any) {
+      const detail = e?.message || e?.detail || '未知错误';
+      console.error('批量审核失败', e);
+      setSnackbar(`批量审核失败：${detail}`);
+    }
   };
 
   const renderTasks = () => (
@@ -215,13 +312,13 @@ export default function SelfLearning() {
         <Table size="small">
           <TableHead>
             <TableRow sx={{ bgcolor: 'action.hover' }}>
-              {['任务名称', '模型', '版本', '来源类型', '生成/审核/入库', '状态', '启用', '操作'].map(h => (
+              {['任务名称', '模型', '版本', '来源类型', '生成/通过/驳回', '状态', '启用', '操作'].map(h => (
                 <TableCell key={h} sx={{ fontWeight: 600, fontSize: 12 }}>{h}</TableCell>
               ))}
             </TableRow>
           </TableHead>
           <TableBody>
-            {tasks.map(task => (
+            {(tasks || []).map(task => (
               <TableRow key={task.id} hover>
                 <TableCell>
                   <Stack direction="row" spacing={1} alignItems="center">
@@ -230,46 +327,82 @@ export default function SelfLearning() {
                   </Stack>
                 </TableCell>
                 <TableCell>
-                  <Chip label={task.modelName} size="small" variant="outlined" sx={{ fontSize: 11 }} />
+                  <Chip
+                    label={task.modelName || models.find(m => m.id === task.modelId)?.name || task.modelId || '未设置'}
+                    size="small" variant="outlined" sx={{ fontSize: 11 }}
+                  />
                 </TableCell>
                 <TableCell>
                   <Chip label={task.version} size="small" color="primary" variant="outlined" sx={{ fontFamily: 'monospace', fontSize: 11 }} />
                 </TableCell>
                 <TableCell>
                   <Stack direction="row" spacing={0.5}>
-                    {task.sourceTypes.map(t => (
-                      <Chip key={t} label={generateTypeLabels[t].label} size="small" sx={{ fontSize: 10, height: 20 }} />
+                    {(task.sourceTypes || []).map(t => (
+                      <Chip key={t} label={(generateTypeLabels[t] || { label: String(t) }).label} size="small" sx={{ fontSize: 10, height: 20 }} />
                     ))}
                   </Stack>
                 </TableCell>
                 <TableCell>
                   <Stack direction="row" spacing={0.5} alignItems="center">
-                    <Chip label={`${task.totalGenerated}`} size="small" sx={{ fontSize: 10, height: 20, bgcolor: '#e8eaf6' }} />
-                    <Typography variant="caption" color="text.secondary">/</Typography>
-                    <Chip label={`${task.totalReviewed}`} size="small" sx={{ fontSize: 10, height: 20, bgcolor: '#fff3e0' }} />
-                    <Typography variant="caption" color="text.secondary">/</Typography>
-                    <Chip label={`${task.totalApproved}`} size="small" color="success" sx={{ fontSize: 10, height: 20 }} />
+                    <Tooltip title="生成数">
+                      <Chip label={task.totalGenerated} size="small" sx={{ fontSize: 10, height: 20, bgcolor: '#e8eaf6' }} />
+                    </Tooltip>
+                    <Typography variant="caption" color="text.secondary">|</Typography>
+                    <Tooltip title={`审核: ${task.totalReviewed} (通过 ${task.totalApproved} / 驳回 ${task.totalRejected})`}>
+                      <Stack direction="row" spacing={0} alignItems="center">
+                        <Chip label={task.totalApproved} size="small" color="success" sx={{ fontSize: 10, height: 20, borderTopRightRadius: 0, borderBottomRightRadius: 0 }} />
+                        <Chip label={task.totalRejected} size="small" color="error" sx={{ fontSize: 10, height: 20, borderTopLeftRadius: 0, borderBottomLeftRadius: 0 }} />
+                      </Stack>
+                    </Tooltip>
                   </Stack>
                 </TableCell>
                 <TableCell>
-                  <Chip label={statusChips[task.status].label} size="small" color={statusChips[task.status].color} />
+                  <Chip label={(statusChips[task.status] || statusChips.idle).label} size="small" color={(statusChips[task.status] || statusChips.idle).color} />
+                  {task.status === 'running' && (
+                    <Box component="span" sx={{ ml: 0.5, display: 'inline-flex', alignItems: 'center', animation: 'pulse 1.5s infinite', '@keyframes pulse': { '0%,100%': { opacity: 1 }, '50%': { opacity: 0.3 } } }}>
+                      <Activity size={12} color="#0ea5e9" />
+                    </Box>
+                  )}
+                  {task.errorMessage && (
+                    <Tooltip title={task.errorMessage}>
+                      <Chip label="错误" size="small" color="error" sx={{ ml: 0.5, fontSize: 10, height: 18 }} />
+                    </Tooltip>
+                  )}
                 </TableCell>
                 <TableCell>
                   <Switch size="small" checked={task.enabled} onChange={() => handleTaskAction(task, 'toggle')} />
                 </TableCell>
                 <TableCell>
                   <Stack direction="row" spacing={0.5}>
-                    {task.status === 'idle' && (
-                      <Tooltip title="启动任务"><IconButton size="small" color="success" onClick={() => handleTaskAction(task, 'start')}><Play size={14} /></IconButton></Tooltip>
+                    {(task.status === 'idle' || task.status === 'completed' || task.status === 'paused') && (
+                      <Tooltip title={task.status === 'completed' ? '重新启动' : task.status === 'paused' ? '继续运行' : '启动任务'}>
+                        <IconButton size="small" color="success" onClick={() => handleTaskAction(task, 'start')}>
+                          {task.status === 'completed' ? <RotateCcw size={14} /> : <Play size={14} />}
+                        </IconButton>
+                      </Tooltip>
                     )}
                     {task.status === 'running' && (
                       <Tooltip title="暂停任务"><IconButton size="small" color="warning" onClick={() => handleTaskAction(task, 'stop')}><Pause size={14} /></IconButton></Tooltip>
                     )}
                     <Tooltip title="查看详情"><IconButton size="small" onClick={() => { setEditTask(task); setTaskDialog(true); }}><Eye size={14} /></IconButton></Tooltip>
+                    <Tooltip title="删除任务"><IconButton size="small" color="error" onClick={() => handleDeleteTask(task)}><Trash2 size={14} /></IconButton></Tooltip>
                   </Stack>
                 </TableCell>
               </TableRow>
             ))}
+            {tasks.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={8} align="center" sx={{ py: 6 }}>
+                  <Stack alignItems="center" spacing={1}>
+                    <Inbox size={40} color="#ccc" />
+                    <Typography variant="body2" color="text.secondary">暂无学习任务</Typography>
+                    <Button variant="outlined" size="small" startIcon={<Plus size={14} />} onClick={() => { setEditTask(null); setTaskDialog(true); }}>
+                      新建任务
+                    </Button>
+                  </Stack>
+                </TableCell>
+              </TableRow>
+            )}
           </TableBody>
         </Table>
       </TableContainer>
@@ -281,13 +414,29 @@ export default function SelfLearning() {
       <Stack direction="row" justifyContent="space-between" alignItems="center">
         <Typography variant="h6" fontWeight={600}>审核队列</Typography>
         <Stack direction="row" spacing={1}>
+          <FormControl size="small" sx={{ minWidth: 140 }}>
+            <InputLabel>来源任务</InputLabel>
+            <Select value={revTaskFilter} label="来源任务" onChange={e => {
+              const v = e.target.value;
+              setRevTaskFilter(v);
+              setRevPage(0);
+              setSelectedIds(new Set());
+              fetchReviews(0, revRows, revStatusFilter, v);
+            }}>
+              <MenuItem value="">全部</MenuItem>
+              {tasks.map(t => (
+                <MenuItem key={t.id} value={t.id}>{t.name}</MenuItem>
+              ))}
+            </Select>
+          </FormControl>
           <FormControl size="small" sx={{ minWidth: 120 }}>
             <InputLabel>审核状态</InputLabel>
             <Select value={revStatusFilter} label="审核状态" onChange={e => {
               const v = e.target.value as SelfLearnReviewStatus | '';
               setRevStatusFilter(v);
               setRevPage(0);
-              fetchReviews(0, revRows, v);
+              setSelectedIds(new Set());
+              fetchReviews(0, revRows, v, revTaskFilter);
             }}>
               <MenuItem value="">全部</MenuItem>
               <MenuItem value="pending">待审核</MenuItem>
@@ -295,22 +444,70 @@ export default function SelfLearning() {
               <MenuItem value="rejected">已驳回</MenuItem>
             </Select>
           </FormControl>
-          <Button variant="outlined" startIcon={<RefreshCw size={16} />} onClick={() => fetchReviews(revPage, revRows, revStatusFilter)} size="small">刷新</Button>
+          <Button variant="outlined" startIcon={<RefreshCw size={16} />} onClick={() => fetchReviews(revPage, revRows, revStatusFilter, revTaskFilter)} size="small">刷新</Button>
         </Stack>
       </Stack>
+
+      {/* 批量操作栏 */}
+      {selectedIds.size > 0 && (
+        <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }}>
+          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover', borderColor: 'primary.main' }}>
+            <Stack direction="row" justifyContent="space-between" alignItems="center">
+              <Stack direction="row" spacing={1} alignItems="center">
+                <Typography variant="body2" fontWeight={600} color="primary">
+                  已选 {selectedIds.size} 条待审核记录
+                </Typography>
+                <Button size="small" variant="text" onClick={() => setSelectedIds(new Set())}>取消选择</Button>
+              </Stack>
+              <Stack direction="row" spacing={1}>
+                <Button
+                  size="small" variant="contained" color="success"
+                  startIcon={<CheckCircle size={14} />}
+                  onClick={() => handleBatchReview('approved')}
+                >
+                  批量通过
+                </Button>
+                <Button
+                  size="small" variant="contained" color="error"
+                  startIcon={<XCircle size={14} />}
+                  onClick={() => handleBatchReview('rejected')}
+                >
+                  批量驳回
+                </Button>
+              </Stack>
+            </Stack>
+          </Paper>
+        </motion.div>
+      )}
 
       <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
         <Table size="small">
           <TableHead>
             <TableRow sx={{ bgcolor: 'action.hover' }}>
+              <TableCell padding="checkbox">
+                <Checkbox
+                  size="small"
+                  checked={reviews.filter(r => r.status === 'pending').length > 0 && selectedIds.size === reviews.filter(r => r.status === 'pending').length}
+                  indeterminate={selectedIds.size > 0 && selectedIds.size < reviews.filter(r => r.status === 'pending').length}
+                  onChange={toggleSelectAll}
+                />
+              </TableCell>
               {['ID', '来源任务', '版本', '生成类型', 'AI评分', '污染风险', '状态', '操作'].map(h => (
                 <TableCell key={h} sx={{ fontWeight: 600, fontSize: 12 }}>{h}</TableCell>
               ))}
             </TableRow>
           </TableHead>
           <TableBody>
-            {reviews.map(item => (
-              <TableRow key={item.id} hover>
+            {(reviews || []).map(item => (
+              <TableRow key={item.id} hover selected={selectedIds.has(item.id)}>
+                <TableCell padding="checkbox">
+                  <Checkbox
+                    size="small"
+                    checked={selectedIds.has(item.id)}
+                    disabled={item.status !== 'pending'}
+                    onChange={() => toggleSelect(item.id)}
+                  />
+                </TableCell>
                 <TableCell>
                   <Typography variant="caption" fontFamily="monospace" color="text.secondary">{item.id}</Typography>
                 </TableCell>
@@ -323,10 +520,10 @@ export default function SelfLearning() {
                 </TableCell>
                 <TableCell>
                   <Chip
-                    icon={generateTypeLabels[item.generatedType].icon}
-                    label={generateTypeLabels[item.generatedType].label}
+                    icon={(generateTypeLabels[item.generatedType] || {}).icon}
+                    label={(generateTypeLabels[item.generatedType] || { label: String(item.generatedType) }).label}
                     size="small" variant="outlined"
-                    sx={{ borderColor: generateTypeLabels[item.generatedType].color, color: generateTypeLabels[item.generatedType].color }}
+                    sx={{ borderColor: (generateTypeLabels[item.generatedType] || { color: '#999' }).color, color: (generateTypeLabels[item.generatedType] || { color: '#999' }).color }}
                   />
                 </TableCell>
                 <TableCell>
@@ -339,7 +536,7 @@ export default function SelfLearning() {
                   <Chip label={{ low: '低', medium: '中', high: '高' }[item.contaminationRisk]} size="small" color={contaminationColor[item.contaminationRisk]} />
                 </TableCell>
                 <TableCell>
-                  <Chip label={reviewStatusChips[item.status].label} size="small" color={reviewStatusChips[item.status].color} />
+                  <Chip label={(reviewStatusChips[item.status] || reviewStatusChips.pending).label} size="small" color={(reviewStatusChips[item.status] || reviewStatusChips.pending).color} />
                 </TableCell>
                 <TableCell>
                   <Stack direction="row" spacing={0.5}>
@@ -353,11 +550,21 @@ export default function SelfLearning() {
                   </Stack>
                 </TableCell>
               </TableRow>
-            ))}
+            )            )}
+            {reviews.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={9} align="center" sx={{ py: 6 }}>
+                  <Stack alignItems="center" spacing={1}>
+                    <Inbox size={40} color="#ccc" />
+                    <Typography variant="body2" color="text.secondary">暂无审核记录</Typography>
+                  </Stack>
+                </TableCell>
+              </TableRow>
+            )}
           </TableBody>
         </Table>
       </TableContainer>
-      <TablePagination component="div" count={revTotal} page={revPage} onPageChange={(_, p) => { setRevPage(p); fetchReviews(p, revRows, revStatusFilter); }} rowsPerPage={revRows} onRowsPerPageChange={e => { const v = parseInt(e.target.value, 10); setRevRows(v); setRevPage(0); fetchReviews(0, v, revStatusFilter); }} labelRowsPerPage="每页:" />
+      <TablePagination component="div" count={revTotal} page={revPage} onPageChange={(_, p) => { setRevPage(p); setSelectedIds(new Set()); fetchReviews(p, revRows, revStatusFilter, revTaskFilter); }} rowsPerPage={revRows} onRowsPerPageChange={e => { const v = parseInt(e.target.value, 10); setRevRows(v); setRevPage(0); setSelectedIds(new Set()); fetchReviews(0, v, revStatusFilter, revTaskFilter); }} labelRowsPerPage="每页:" />
     </Stack>
   );
 
@@ -389,19 +596,19 @@ export default function SelfLearning() {
         <Table size="small">
           <TableHead>
             <TableRow sx={{ bgcolor: 'action.hover' }}>
-              {['素材ID', '类型', '版本', '来源任务', '合并至', '合并时间', '状态', '操作'].map(h => (
+              {['素材ID', '类型', '版本', '来源任务', '合并至', '合并人/时间', '状态', '操作'].map(h => (
                 <TableCell key={h} sx={{ fontWeight: 600, fontSize: 12 }}>{h}</TableCell>
               ))}
             </TableRow>
           </TableHead>
           <TableBody>
-            {materials.map(mat => (
+            {(materials || []).map(mat => (
               <TableRow key={mat.id} hover sx={{ opacity: mat.isActive ? 1 : 0.5 }}>
                 <TableCell>
                   <Typography variant="caption" fontFamily="monospace" color="text.secondary">{mat.id}</Typography>
                 </TableCell>
                 <TableCell>
-                  <Chip label={generateTypeLabels[mat.type].label} size="small" sx={{ bgcolor: generateTypeLabels[mat.type].color, color: '#fff', fontSize: 11 }} />
+                  <Chip label={(generateTypeLabels[mat.type] || { label: String(mat.type), color: '#999' }).label} size="small" sx={{ bgcolor: (generateTypeLabels[mat.type] || { color: '#999' }).color, color: '#fff', fontSize: 11 }} />
                 </TableCell>
                 <TableCell>
                   <Stack direction="row" spacing={0.5} alignItems="center">
@@ -416,7 +623,8 @@ export default function SelfLearning() {
                   <Chip label={mat.mergedTo} size="small" variant="outlined" sx={{ fontFamily: 'monospace', fontSize: 10 }} />
                 </TableCell>
                 <TableCell>
-                  <Typography variant="caption" color="text.secondary">{mat.mergedAt}</Typography>
+                  <Typography variant="caption" color="text.secondary" display="block">{mat.mergedBy}</Typography>
+                  <Typography variant="caption" color="text.secondary" sx={{ fontSize: 10 }}>{mat.mergedAt}</Typography>
                 </TableCell>
                 <TableCell>
                   <Chip label={mat.isActive ? '生效中' : '已回退'} size="small" color={mat.isActive ? 'success' : 'default'} />
@@ -431,6 +639,16 @@ export default function SelfLearning() {
                 </TableCell>
               </TableRow>
             ))}
+            {materials.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={8} align="center" sx={{ py: 6 }}>
+                  <Stack alignItems="center" spacing={1}>
+                    <Inbox size={40} color="#ccc" />
+                    <Typography variant="body2" color="text.secondary">暂无素材记录</Typography>
+                  </Stack>
+                </TableCell>
+              </TableRow>
+            )}
           </TableBody>
         </Table>
       </TableContainer>
@@ -450,7 +668,7 @@ export default function SelfLearning() {
         {editTask ? (
           <Stack spacing={2} mt={1}>
             <TextField label="任务名称" value={editTask.name} fullWidth InputProps={{ readOnly: true }} />
-            <TextField label="模型" value={editTask.modelName} fullWidth InputProps={{ readOnly: true }} />
+            <TextField label="模型" value={editTask.modelName || models.find(m => m.id === editTask.modelId)?.name || editTask.modelId || '未设置'} fullWidth InputProps={{ readOnly: true }} />
             <TextField label="版本" value={editTask.version} fullWidth InputProps={{ readOnly: true }} />
             <Stack direction="row" spacing={2}>
               <Box flex={1}><TextField label="已生成" value={editTask.totalGenerated} fullWidth InputProps={{ readOnly: true }} /></Box>
@@ -523,7 +741,7 @@ export default function SelfLearning() {
             <Eye size={18} />
             <span>{selectedReview ? '审核详情' : '素材详情'}</span>
             {selectedReview && (
-              <Chip label={reviewStatusChips[selectedReview.status].label} size="small" color={reviewStatusChips[selectedReview.status].color} />
+              <Chip label={(reviewStatusChips[selectedReview.status] || reviewStatusChips.pending).label} size="small" color={(reviewStatusChips[selectedReview.status] || reviewStatusChips.pending).color} />
             )}
           </Stack>
         </DialogTitle>
@@ -562,10 +780,71 @@ export default function SelfLearning() {
                 <Divider />
                 <Typography variant="caption" color="text.secondary" fontWeight={600}>原始样本来源</Typography>
                 <Stack direction="row" spacing={0.5} flexWrap="wrap">
-                  {selectedReview.sourceNames.map((n, i) => (
+                  {(selectedReview?.sourceNames || []).map((n, i) => (
                     <Chip key={i} label={n} size="small" variant="outlined" sx={{ fontSize: 11 }} />
                   ))}
                 </Stack>
+                {selectedReview.reviewedBy && (
+                  <>
+                    <Divider />
+                    <Stack direction="row" spacing={2}>
+                      <Box flex={1}>
+                        <Typography variant="caption" color="text.secondary">审核人</Typography>
+                        <Typography variant="body2">{selectedReview.reviewedBy}</Typography>
+                      </Box>
+                      <Box flex={1}>
+                        <Typography variant="caption" color="text.secondary">审核时间</Typography>
+                        <Typography variant="body2">{selectedReview.reviewedAt}</Typography>
+                      </Box>
+                    </Stack>
+                    {selectedReview.reviewComment && (
+                      <TextField label="审核意见" value={selectedReview.reviewComment} multiline rows={2} fullWidth InputProps={{ readOnly: true }} />
+                    )}
+                  </>
+                )}
+              </>
+            )}
+            {selectedMaterial && (
+              <>
+                <Stack direction="row" spacing={2}>
+                  <Box flex={1}>
+                    <Typography variant="caption" color="text.secondary">素材ID</Typography>
+                    <Typography variant="body2" fontFamily="monospace" fontSize={12}>{selectedMaterial.id}</Typography>
+                  </Box>
+                  <Box flex={1}>
+                    <Typography variant="caption" color="text.secondary">内容指纹</Typography>
+                    <Typography variant="body2" fontFamily="monospace" fontSize={12}>{selectedMaterial.fingerprint || '-'}</Typography>
+                  </Box>
+                </Stack>
+                <Stack direction="row" spacing={2}>
+                  <Box flex={1}>
+                    <Typography variant="caption" color="text.secondary">来源任务</Typography>
+                    <Typography variant="body2" fontWeight={600}>{selectedMaterial.sourceTaskName}</Typography>
+                  </Box>
+                  <Box flex={1}>
+                    <Typography variant="caption" color="text.secondary">版本</Typography>
+                    <Chip label={selectedMaterial.sourceVersion} size="small" color="primary" variant="outlined" sx={{ fontFamily: 'monospace' }} />
+                  </Box>
+                </Stack>
+                <Stack direction="row" spacing={2}>
+                  <Box flex={1}>
+                    <Typography variant="caption" color="text.secondary">合并至</Typography>
+                    <Chip label={selectedMaterial.mergedTo} size="small" variant="outlined" sx={{ fontFamily: 'monospace' }} />
+                  </Box>
+                  <Box flex={1}>
+                    <Typography variant="caption" color="text.secondary">合并人</Typography>
+                    <Typography variant="body2">{selectedMaterial.mergedBy}</Typography>
+                  </Box>
+                  <Box flex={1}>
+                    <Typography variant="caption" color="text.secondary">合并时间</Typography>
+                    <Typography variant="body2">{selectedMaterial.mergedAt}</Typography>
+                  </Box>
+                </Stack>
+                {selectedMaterial.rollbackVersion && (
+                  <Alert severity="warning" sx={{ fontSize: 12 }}>
+                    此素材已被回退至版本 {selectedMaterial.rollbackVersion}
+                  </Alert>
+                )}
               </>
             )}
             <Divider />
