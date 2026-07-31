@@ -18,3 +18,11 @@ pytesseract==0.3.13
 # 文档解析支持
 PyPDF2==3.0.1
 python-docx==1.1.2
+# 视觉竞赛模块
+numpy==1.26.4
+opencv-python-headless==4.10.0.84
+onnxruntime-gpu==1.18.1
+# 人脸安全检测 (AI视觉模型: ResNet-10 SSD DNN)
+# 模型权重自动下载至 vision_models/ 目录
+
+

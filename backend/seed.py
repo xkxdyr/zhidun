@@ -1,7 +1,6 @@
 """种子数据 - 初始化数据库"""
 import hashlib
 import json
-import random
 from datetime import datetime, timezone, timedelta
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -448,15 +447,11 @@ async def _seed_self_learn_data(db: AsyncSession):
 
 
 async def _seed_ai_engine_data(db: AsyncSession):
-    """初始化 AI 引擎状态相关种子数据：ModelConfig / PromptTemplate / ModelCallLog / ChatSession / KnowledgeArticle。
+    """初始化 AI 引擎状态相关种子数据：ModelConfig / PromptTemplate / ChatSession / KnowledgeArticle。
     幂等：按表检查，缺失则补充。"""
     base_time = datetime.now(timezone.utc)
-    today_str = base_time.strftime("%Y-%m-%d")
 
     # 检查各表是否已有数据
-    has_today_calls = ((await db.execute(
-        select(func.count()).select_from(ModelCallLog).where(ModelCallLog.created_at.like(f"{today_str}%"))
-    )).scalar() or 0) >= 10  # 至少10条今日记录才算有数据
     has_sessions = ((await db.execute(
         select(func.count()).select_from(ChatSession).where(ChatSession.ended_at == "")
     )).scalar() or 0) > 0
@@ -467,7 +462,7 @@ async def _seed_ai_engine_data(db: AsyncSession):
         select(func.count()).select_from(PromptTemplate)
     )).scalar() or 0) > 0
 
-    if has_today_calls and has_sessions and has_articles and has_prompts:
+    if has_sessions and has_articles and has_prompts:
         print(f"[seed] AI 引擎数据已完整，跳过")
         return
 
@@ -487,14 +482,19 @@ async def _seed_ai_engine_data(db: AsyncSession):
         ("model_glm", "智谱 GLM-4", "glm", "glm-4", "connected", 420, 95, 1),
         ("model_deepseek", "DeepSeek V3", "deepseek", "deepseek-chat", "connected", 310, 100, 1),
         ("model_hunyuan", "腾讯混元", "hunyuan", "hunyuan-lite", "disconnected", 0, 80, 0),
+        ("model_ollama_qwen", "Ollama Qwen2.5", "ollama", "qwen2.5:7b", "disconnected", 0, 100, 0),
+        ("model_ollama_deepseek", "Ollama DeepSeek", "ollama", "deepseek-r1:8b", "disconnected", 0, 90, 0),
     ]
     for mid, mname, mprovider, mmodel, mstatus, mresp, mweight, mauto in extra_models:
         existing = (await db.execute(select(ModelConfig).where(ModelConfig.id == mid))).scalar_one_or_none()
         if not existing:
+            # Ollama 本地模型使用本地 endpoint，不需要 api_key
+            endpoint = "http://localhost:11434/v1/chat/completions" if mprovider == "ollama" else "https://api.example.com/v1/chat/completions"
+            api_key = "" if mprovider == "ollama" else "sk-seed-demo-****"
             db.add(ModelConfig(
                 id=mid, name=mname, provider=mprovider, model_name=mmodel,
-                api_endpoint="https://api.example.com/v1/chat/completions",
-                api_key="sk-seed-demo-****", status=mstatus, is_default=0,
+                api_endpoint=endpoint,
+                api_key=api_key, status=mstatus, is_default=0,
                 supports_vision=1 if mprovider in ("qwen", "glm") else 0,
                 supports_audio=1 if mprovider == "hunyuan" else 0,
                 applicable_scenarios=json.dumps(["反诈劝阻", "知识问答", "风险研判"]),
@@ -535,101 +535,7 @@ async def _seed_ai_engine_data(db: AsyncSession):
                 ))
         await db.flush()
 
-    # ============ 3. ModelCallLog：今日 + 本月历史记录 ============
-    if not has_today_calls:
-        model_ids = ["model_seed_ref", "model_qwen", "model_glm", "model_deepseek"]
-        model_names = ["GPT-4o-mini", "Qwen-Turbo", "GLM-4", "DeepSeek-V3"]
-        pt_ids = ["pt_anti_fraud", "pt_knowledge", "pt_risk", "pt_scenario", "pt_report", "pt_sentiment"]
-        scenarios = ["反诈劝阻", "知识问答", "风险研判", "情景模拟", "举报处理", "情感分析"]
-
-        # -- 今日记录 (June 15, 0:00 - 当前) --
-        today_hour = base_time.hour
-        today_minute = base_time.minute
-        total_minutes_today = today_hour * 60 + today_minute
-        call_count_today = max(60, total_minutes_today * 2)  # 约每分钟2条
-
-        for i in range(call_count_today):
-            mins_ago = random.randint(0, max(1, total_minutes_today))
-            call_time = base_time - timedelta(minutes=mins_ago)
-            m_idx = random.choices([0, 1, 2, 3], weights=[40, 30, 20, 10])[0]
-            pt_idx = random.choices([0, 1, 2, 3, 4, 5], weights=[40, 25, 15, 10, 5, 5])[0]
-
-            # 响应时间：正态分布偏向 ~350ms，少量超时
-            base_latency = random.gauss(350, 150)
-            resp_time = max(80, min(2500, int(base_latency)))
-
-            # Token 用量
-            tokens = random.randint(80, 2500)
-
-            # 成功率 ~94%
-            success = 1 if random.random() < 0.94 else 0
-            err_msg = ""
-            if not success:
-                err_msg = random.choice(["timeout", "rate_limit_exceeded", "model_overloaded", ""])
-
-            # 输入/输出预览
-            input_texts = [
-                "我收到一条短信让我点击链接领取奖品", "有人加我微信说要带我投资赚钱",
-                "接到电话说我快递丢失要赔我钱", "朋友推荐了一个刷单平台",
-                "请问刷单返利是什么", "如何识别冒充公检法诈骗",
-                "分析这段对话的风险", "帮我模拟一个投资诈骗场景",
-                "举报：有人冒充客服诈骗", ""
-            ]
-            output_texts = [
-                "这是典型的诈骗手法！请勿点击陌生链接，任何要求先付款的'兼职'都是骗局。",
-                "高度警惕！对方可能在实施'杀猪盘'诈骗，不要向陌生人转账。",
-                "快递理赔诈骗高发！请通过官方渠道核实，不要提供银行卡信息。",
-                "刷单行为违法且99%是诈骗，前期小额返利只为骗取信任。",
-                "刷单返利诈骗是最常见的网络诈骗类型，骗子以高额佣金为诱饵...",
-                "冒充公检法的核心特征是：1)电话办案 2)要求保密 3)转账到'安全账户'...",
-                "该对话涉及'安全账户'关键词，风险等级：极高危。建议立即劝阻。",
-                "场景开始：你收到一条来自'投资导师'的私信...",
-                "举报已收到，内容涉及冒充客服诈骗，已自动加入审核队列。",
-                ""
-            ]
-            inp = random.choice(input_texts)
-            out = random.choice(output_texts)
-
-            db.add(ModelCallLog(
-                id=gen_id(),
-                model_id=model_ids[m_idx], model_name=model_names[m_idx],
-                prompt_template_id=pt_ids[pt_idx], scenario=scenarios[pt_idx],
-                input_preview=inp[:300], output_preview=out[:300],
-                tokens_used=tokens, response_time=resp_time,
-                success=success, error_message=err_msg,
-                created_at=call_time.strftime("%Y-%m-%d %H:%M:%S"),
-            ))
-
-        # -- 本月历史记录 (June 1-14) --
-        for day in range(1, 15):
-            day_calls = random.randint(40, 80)  # 每天 40-80 条
-            for _ in range(day_calls):
-                hour = random.randint(0, 23)
-                minute = random.randint(0, 59)
-                second = random.randint(0, 59)
-                call_time = base_time.replace(day=day, hour=hour, minute=minute, second=second)
-                m_idx = random.choices([0, 1, 2, 3], weights=[40, 30, 20, 10])[0]
-                pt_idx = random.choices([0, 1, 2, 3, 4, 5], weights=[40, 25, 15, 10, 5, 5])[0]
-                base_latency = random.gauss(380, 160)
-                resp_time = max(80, min(3000, int(base_latency)))
-                tokens = random.randint(60, 2400)
-                success = 1 if random.random() < 0.93 else 0
-                err_msg = "" if success else random.choice(["timeout", "rate_limit_exceeded", ""])
-                inp = random.choice(input_texts)
-                out = random.choice(output_texts)
-
-                db.add(ModelCallLog(
-                    id=gen_id(),
-                    model_id=model_ids[m_idx], model_name=model_names[m_idx],
-                    prompt_template_id=pt_ids[pt_idx], scenario=scenarios[pt_idx],
-                    input_preview=inp[:300], output_preview=out[:300],
-                    tokens_used=tokens, response_time=resp_time,
-                    success=success, error_message=err_msg,
-                    created_at=call_time.strftime("%Y-%m-%d %H:%M:%S"),
-                ))
-        await db.flush()
-
-    # ============ 4. ChatSession + ChatMessage ============
+    # ============ 3. ChatSession + ChatMessage ============
     if not has_sessions:
         admin_user = (await db.execute(select(User).where(User.username == "admin"))).scalar_one_or_none()
         test_user = (await db.execute(select(User).where(User.username == "test"))).scalar_one_or_none()

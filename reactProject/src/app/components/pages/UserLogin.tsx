@@ -4,7 +4,7 @@ import { Shield, Eye, EyeOff, LogIn, UserPlus, User, Gift } from 'lucide-react';
 import { useAppStore } from '../../store/appStore';
 
 export default function UserLogin() {
-  const { login, register, guestLogin } = useAppStore();
+  const { login, register, guestLogin, state, setSafeMode } = useAppStore();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
@@ -81,6 +81,32 @@ export default function UserLogin() {
       style={{ background: 'var(--background)' }}
     >
       <div className="w-full max-w-[400px]">
+        {/* 安全模式全局状态 */}
+        <div
+          className={`mb-4 px-4 py-2.5 rounded-xl flex items-center gap-2.5 text-sm font-medium transition-all ${
+            state.safeMode ? 'opacity-100' : 'opacity-40'
+          }`}
+          style={{
+            background: state.safeMode ? 'rgba(59,130,246,0.12)' : 'var(--muted)',
+            border: state.safeMode ? '1px solid rgba(59,130,246,0.3)' : '1px solid var(--border)',
+            color: state.safeMode ? '#60a5fa' : 'var(--muted-foreground)',
+          }}
+          onClick={() => setSafeMode(!state.safeMode)}
+          role="button"
+          tabIndex={0}
+          onKeyDown={e => e.key === 'Enter' && setSafeMode(!state.safeMode)}
+        >
+          <Shield size={16} strokeWidth={state.safeMode ? 2.5 : 1.5} />
+          <span className="flex-1">
+            {state.safeMode ? '安全模式已开启 — 系统正在监控使用环境' : '安全模式已关闭'}
+          </span>
+          <span className="text-xs px-2 py-0.5 rounded-md" style={{
+            background: state.safeMode ? 'rgba(59,130,246,0.2)' : 'var(--background)',
+          }}>
+            {state.safeMode ? 'ON' : 'OFF'}
+          </span>
+        </div>
+
         {/* Logo */}
         <div className="text-center mb-8">
           <div

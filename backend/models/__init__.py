@@ -6,6 +6,8 @@ from models.management import OperationLog, SystemSetting, DictItem, Activity
 from models.ai import ModelConfig, PromptTemplate, ModelCallLog, SentimentRecord, SelfLearnTask, SelfLearnReview, SelfLearnMaterial
 from models.notification import Notification
 from models.shop import Prize, ExchangeRecord
+from models.vision import VisionResult
+
 
 __all__ = [
     "User", "Badge", "UserBadge", "PointsRecord", "Campus", "CampusMember",
@@ -16,4 +18,5 @@ __all__ = [
     "SelfLearnTask", "SelfLearnReview", "SelfLearnMaterial",
     "Notification",
     "Prize", "ExchangeRecord",
+    "VisionResult",
 ]

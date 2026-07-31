@@ -76,6 +76,13 @@ async def init_db():
             # 校园排行榜功能新增表
             "CREATE TABLE IF NOT EXISTS campuses (id TEXT PRIMARY KEY, name TEXT UNIQUE, description TEXT DEFAULT '', cover_color TEXT DEFAULT '#4F6EF7', created_by TEXT DEFAULT '', member_count INTEGER DEFAULT 0, status TEXT DEFAULT 'active', created_at TEXT DEFAULT '')",
             "CREATE TABLE IF NOT EXISTS campus_members (id TEXT PRIMARY KEY, campus_id TEXT, user_id TEXT, joined_at TEXT DEFAULT '', FOREIGN KEY (campus_id) REFERENCES campuses(id), FOREIGN KEY (user_id) REFERENCES users(id))",
+            # 人脸安全检测模块新增列
+            "ALTER TABLE vision_results ADD COLUMN face_count INTEGER DEFAULT 0",
+            "ALTER TABLE vision_results ADD COLUMN face_bboxes_json TEXT DEFAULT '[]'",
+            "ALTER TABLE vision_results ADD COLUMN is_verified BOOLEAN DEFAULT 0",
+            "ALTER TABLE vision_results ADD COLUMN verified_confidence FLOAT DEFAULT 0.0",
+            # 用户隔离字段
+            "ALTER TABLE vision_results ADD COLUMN user_id TEXT DEFAULT 'default'",
         ]
         for sql in migrations:
             try:

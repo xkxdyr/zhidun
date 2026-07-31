@@ -431,9 +431,10 @@ async def get_chat_ai_model(db: AsyncSession, require_vision: bool = False) -> M
                 m.weight = adjusted[m.id]
 
     # 只保留 weight > 0 且有有效配置的模型
+    # ollama 本地模型不需要 api_key
     candidates = [
         m for m in models
-        if m.weight > 0 and m.api_endpoint and m.api_key
+        if m.weight > 0 and m.api_endpoint and (m.api_key or (m.provider or "").lower() == "ollama")
     ]
     if not candidates:
         return None
@@ -665,7 +666,8 @@ async def build_ai_chat_response(
 
     # 尝试获取 AI 模型（有图片时优先选视觉模型）
     model = await get_chat_ai_model(db, require_vision=bool(image_url))
-    if not model or not model.api_endpoint or not model.api_key:
+    provider = (model.provider or "").lower() if model else ""
+    if not model or not model.api_endpoint or (not model.api_key and provider != "ollama"):
         logger.warning("AI chat: 无可用模型，降级为规则引擎")
         return build_chat_response(text, risk, fraud_type, fraud_types)
 
@@ -675,8 +677,6 @@ async def build_ai_chat_response(
 
     # 构建增强版系统 Prompt
     system_prompt = await _build_enhanced_system_prompt(risk, fraud_type, fraud_types, history, db)
-
-    provider = (model.provider or "").lower()
 
     # 构建消息历史
     messages = [{"role": "system", "content": system_prompt}]
@@ -743,7 +743,10 @@ async def build_ai_chat_response(
                 "max_tokens": min(max_tokens, 2000),
                 "temperature": 0.5,
             }
-            headers = {"Authorization": f"Bearer {model.api_key}", "Content-Type": "application/json"}
+            if provider == "ollama":
+                headers = {"Content-Type": "application/json"}
+            else:
+                headers = {"Authorization": f"Bearer {model.api_key}", "Content-Type": "application/json"}
 
         async with httpx.AsyncClient(timeout=AI_REQUEST_TIMEOUT) as client:
             resp = await client.post(model.api_endpoint, json=payload, headers=headers)
@@ -847,19 +850,18 @@ async def stream_ai_chat_response(
 
     # 获取模型（有图片时优先选视觉模型）
     model = await get_chat_ai_model(db, require_vision=bool(image_url))
-    if not model or not model.api_endpoint or not model.api_key:
+    provider = (model.provider or "").lower() if model else ""
+    if not model or not model.api_endpoint or (not model.api_key and provider != "ollama"):
         logger.warning("AI stream: 无可用模型")
         yield {"type": "error", "message": "无可用 AI 模型"}
         return
 
-    provider = (model.provider or "").lower()
+    # 构建增强版系统 Prompt
+    system_prompt = await _build_enhanced_system_prompt(risk, fraud_type, fraud_types, history, db)
 
     # 获取用户身份信息（用于注入名字前缀）
     identity = _extract_user_identity(history)
     user_name = identity.get("name", "")
-
-    # 构建增强版系统 Prompt
-    system_prompt = await _build_enhanced_system_prompt(risk, fraud_type, fraud_types, history, db)
 
     # 构建消息
     messages = [{"role": "system", "content": system_prompt}]
@@ -918,6 +920,8 @@ async def stream_ai_chat_response(
             "anthropic-version": "2023-06-01",
             "Content-Type": "application/json",
         }
+    elif provider == "ollama":
+        headers = {"Content-Type": "application/json"}
     else:
         headers = {"Authorization": f"Bearer {model.api_key}", "Content-Type": "application/json"}
 

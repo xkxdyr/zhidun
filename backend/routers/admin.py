@@ -1890,8 +1890,11 @@ async def test_model_config(config_id: str, _admin: User = Depends(_require_admi
     m = result.scalar_one_or_none()
     if not m:
         raise HTTPException(status_code=404, detail="未找到")
-    if not m.api_endpoint or not m.api_key:
-        raise HTTPException(status_code=400, detail="请先配置 API Endpoint 和 API Key")
+    if not m.api_endpoint:
+        raise HTTPException(status_code=400, detail="请先配置 API Endpoint")
+    provider = (m.provider or "").lower()
+    if not m.api_key and provider != "ollama":
+        raise HTTPException(status_code=400, detail="请先配置 API Key")
 
     payload = {
         "model": m.model_name or "default",
@@ -1899,8 +1902,10 @@ async def test_model_config(config_id: str, _admin: User = Depends(_require_admi
         "max_tokens": 5,
         "temperature": 0,
     }
-    headers = {"Authorization": f"Bearer {m.api_key}", "Content-Type": "application/json"}
-
+    if provider == "ollama":
+        headers = {"Content-Type": "application/json"}
+    else:
+        headers = {"Authorization": f"Bearer {m.api_key}", "Content-Type": "application/json"}
     start = _time.time()
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
@@ -1990,12 +1995,13 @@ async def test_model_config_connection(req: dict, _admin: User = Depends(_requir
     api_endpoint = req.get("api_endpoint", "").strip()
     api_key = req.get("api_key", "").strip()
     model_name = req.get("model_name", "").strip()
+    provider = req.get("provider", "").lower().strip()
     supports_vision = req.get("supports_vision", False)
     supports_audio = req.get("supports_audio", False)
 
     if not api_endpoint:
         raise HTTPException(status_code=400, detail="请填写 API Endpoint")
-    if not api_key:
+    if not api_key and provider != "ollama":
         raise HTTPException(status_code=400, detail="请填写 API Key")
 
     # 1x1 透明 PNG 的 base64（用于测试图片识别能力）
@@ -2031,10 +2037,13 @@ async def test_model_config_connection(req: dict, _admin: User = Depends(_requir
     if supports_audio:
         capabilities.append("语音识别（仅标记，未实际测试）")
     cap_msg = f"（已测试: {', '.join(capabilities)}）" if capabilities else ""
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
+    if provider == "ollama":
+        headers = {"Content-Type": "application/json"}
+    else:
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
 
     start = _time.time()
     try:

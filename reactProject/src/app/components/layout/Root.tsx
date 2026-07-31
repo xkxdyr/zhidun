@@ -5,7 +5,7 @@ import {
   Bell, ChevronDown, Zap, Bot, BrainCircuit, ShieldCheck,
   Target, Trophy, Medal, BarChart3, Sun, Moon,
   Menu, X, ChevronRight, Star, Sparkles, CheckCheck, Trash2, Info, AlertTriangle,
-  ExternalLink, Clock, Tag, Radio,
+  ExternalLink, Clock, Tag, Radio, Camera,
 } from 'lucide-react';
 import { useAppStore } from '../../store/appStore';
 import { useTheme } from '../../store/themeStore';
@@ -20,6 +20,7 @@ const sidebarItems = [
   { to: '/chat', label: '智能对话', icon: BrainCircuit, badge: 'AI' },
   { to: '/knowledge', label: '知识库', icon: BookOpen },
   { to: '/scenarios', label: '情景模拟', icon: Gamepad2, badge: 'HOT' },
+  { to: '/vision', label: 'AI视觉赛', icon: Camera, badge: '赛' },
   { to: '/report', label: '反诈网关', icon: ShieldCheck },
   { to: '/exchange', label: '积分兑换', icon: Sparkles, badge: 'NEW' },
   { to: '/tasks', label: '任务中心', icon: Target },
@@ -31,6 +32,7 @@ const sidebarItems = [
 const topNavItems = [
   { to: '/', label: '首页', icon: Home },
   { to: '/knowledge', label: '知识库', icon: BookOpen },
+  { to: '/vision', label: '视觉赛', icon: Camera },
   { to: '/scenarios', label: '情景模拟', icon: Gamepad2 },
   { to: '/leaderboard', label: '排行榜', icon: Trophy },
   { to: '/report', label: '举报中心', icon: Flag },
@@ -40,6 +42,7 @@ const topNavItems = [
 const mobileTabItems = [
   { to: '/', label: '首页', icon: Home },
   { to: '/chat', label: '助手', icon: MessageCircle },
+  { to: '/vision', label: '视觉赛', icon: Camera },
   { to: '/knowledge', label: '知识库', icon: BookOpen },
   { to: '/scenarios', label: '闯关', icon: Gamepad2 },
   { to: '/exchange', label: '兑换', icon: Sparkles },
@@ -48,7 +51,7 @@ const mobileTabItems = [
 ];
 
 export default function Root() {
-  const { state } = useAppStore();
+  const { state, setSafeMode } = useAppStore();
   const { theme, toggle } = useTheme();
   const navigate = useNavigate();
   const isDark = theme === 'dark';
@@ -322,6 +325,25 @@ export default function Root() {
               )}
             </button>
 
+            {/* 安全模式全局开关 */}
+            <button
+              onClick={() => setSafeMode(!state.safeMode)}
+              className={`relative w-8 h-8 rounded-lg flex items-center justify-center transition-all ${
+                state.safeMode ? 'ring-1 ring-offset-1 ring-offset-transparent' : 'hover:opacity-70'
+              }`}
+              style={{
+                color: state.safeMode ? '#3b82f6' : 'var(--muted-foreground)',
+                background: state.safeMode ? 'rgba(59,130,246,0.12)' : 'transparent',
+                borderColor: state.safeMode ? 'rgba(59,130,246,0.4)' : 'transparent',
+              }}
+              title={state.safeMode ? '安全模式已开启' : '安全模式已关闭'}
+            >
+              <Shield size={16} strokeWidth={state.safeMode ? 2.5 : 1.8} />
+              {state.safeMode && (
+                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-blue-500 shadow-sm shadow-blue-500/50" />
+              )}
+            </button>
+
             {/* Notification dropdown */}
             {notifOpen && (
               <div
@@ -510,6 +532,29 @@ export default function Root() {
             </div>
           </div>
         </header>
+
+        {/* 安全模式全局横幅 */}
+        {state.safeMode && (
+          <div
+            className="flex-shrink-0 flex items-center gap-2 px-4 py-2 text-sm font-medium border-b border-border animate-fade-in"
+            style={{
+              background: 'linear-gradient(90deg, rgba(59,130,246,0.10), rgba(139,92,246,0.08))',
+              borderColor: 'rgba(59,130,246,0.2)',
+              color: '#60a5fa',
+            }}
+          >
+            <Shield size={16} strokeWidth={2.5} />
+            <span>安全模式已开启 — 系统正在监控使用环境，确保只有您一人在操作</span>
+            <div className="flex-1" />
+            <button
+              onClick={() => setSafeMode(false)}
+              className="text-xs px-2.5 py-1 rounded-md transition-all hover:opacity-80"
+              style={{ background: 'rgba(59,130,246,0.15)', color: '#93c5fd' }}
+            >
+              关闭
+            </button>
+          </div>
+        )}
 
         {/* Page Content */}
         <main className="flex-1 overflow-y-auto" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>

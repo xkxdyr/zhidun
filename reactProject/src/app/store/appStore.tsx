@@ -78,6 +78,10 @@ export interface UserState {
   inviteCount: number;
   myCampus: CampusInfo | null;
   checkinStatus: CheckinStatus | null;
+  /** 安全模式：开启时监控摄像头，确保只有用户一人在画面中 */
+  safeMode: boolean;
+  /** ONNX 双引擎模式：开启时同时使用 MobileNetV3-Small CNN 分类 + ResNet-10 SSD 检测 */
+  useOnnx: boolean;
 }
 
 function getLevelFromPoints(points: number): number {
@@ -94,6 +98,8 @@ function getLevelFromPoints(points: number): number {
 type Action =
   | { type: 'SET_USER'; userId: string; profile: any }
   | { type: 'UPDATE_STATE'; partial: Partial<UserState> }
+  | { type: 'SET_SAFE_MODE'; safeMode: boolean }
+  | { type: 'SET_USE_ONNX'; useOnnx: boolean }
   | { type: 'SET_LOADED' }
   | { type: 'SET_OFFLINE' };
 
@@ -119,6 +125,8 @@ const defaultState: UserState = {
   inviteCount: 0,
   myCampus: null,
   checkinStatus: null,
+  safeMode: false,
+  useOnnx: false,
 };
 
 function reducer(state: UserState, action: Action): UserState {
@@ -156,6 +164,12 @@ function reducer(state: UserState, action: Action): UserState {
       };
     case 'UPDATE_STATE':
       return { ...state, ...action.partial };
+    case 'SET_SAFE_MODE':
+      localStorage.setItem('safe_mode', String(action.safeMode));
+      return { ...state, safeMode: action.safeMode };
+    case 'SET_USE_ONNX':
+      localStorage.setItem('vision_use_onnx', String(action.useOnnx));
+      return { ...state, useOnnx: action.useOnnx };
     case 'SET_LOADED':
       return { ...state, isLoaded: true };
     case 'SET_OFFLINE':
@@ -212,6 +226,10 @@ interface AppContextValue {
   checkIn: () => Promise<CheckinStatus | null>;
   /** 获取签到状态 */
   getCheckinStatus: () => Promise<CheckinStatus | null>;
+  /** 设置安全模式（全局 C 端功能） */
+  setSafeMode: (enabled: boolean) => void;
+  /** 设置 ONNX 双引擎模式 */
+  setUseOnnx: (enabled: boolean) => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -260,6 +278,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // 从本地恢复用户凭证（持久化 token + userId + 用户缓存）
   useEffect(() => {
     autoLogin();
+    // 恢复安全模式状态
+    const savedSafeMode = localStorage.getItem('safe_mode');
+    if (savedSafeMode === 'true') {
+      dispatch({ type: 'SET_SAFE_MODE', safeMode: true });
+    }
+    // 恢复 ONNX 双引擎状态
+    if (localStorage.getItem('vision_use_onnx') === 'true') {
+      dispatch({ type: 'SET_USE_ONNX', useOnnx: true });
+    }
   }, []);
 
   /** 持久化登录凭证到 localStorage */
@@ -614,6 +641,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     getCampusLeaderboard,
     checkIn,
     getCheckinStatus,
+    setSafeMode: (enabled: boolean) => dispatch({ type: 'SET_SAFE_MODE', safeMode: enabled }),
+    setUseOnnx: (enabled: boolean) => dispatch({ type: 'SET_USE_ONNX', useOnnx: enabled }),
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

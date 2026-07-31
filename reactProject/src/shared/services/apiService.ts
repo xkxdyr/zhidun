@@ -83,10 +83,13 @@ async function request<T>(
   options?: RequestOptions,
 ): Promise<ApiResponse<T>> {
   const fullURL = options?.noPrefix ? url : `${config.baseURL}${url}`;
+  const isFormData = data instanceof FormData;
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...options?.headers,
   };
+  // 删除值为 undefined 的 header key（如前端传 { 'Content-Type': undefined }）
+  Object.keys(headers).forEach((k) => { if (headers[k] === undefined) delete headers[k]; });
 
   const token = getAuthToken();
   if (token) {
@@ -108,7 +111,7 @@ async function request<T>(
     const response = await fetch(`${fullURL}${queryString}`, {
       method,
       headers,
-      body: data ? JSON.stringify(data) : undefined,
+      body: data ? (isFormData ? data : JSON.stringify(data)) : undefined,
       signal: options?.signal,
     });
 
@@ -310,6 +313,19 @@ export const endpoints = {
     join: (campusId: string) => `/campus/join/${campusId}`,
     leave: '/campus/leave',
     leaderboard: (campusId: string) => `/campus/${campusId}/leaderboard`,
+  },
+  // 视觉竞赛模块 — 人脸安全检测
+  vision: {
+    models: '/vision/models',
+    modelInfo: '/vision/model-info',
+    faceRegister: '/vision/face-register',
+    infer: '/vision/infer',
+    annotatedInfer: '/vision/annotated-infer',
+    screenshots: '/vision/screenshots',
+    screenshotById: (id: string) => `/vision/screenshots/${id}`,
+    expertScore: (id: string) => `/vision/expert-score/${id}`,
+    expertSummary: '/vision/expert-summary',
+    report: '/vision/report',
   },
 };
 

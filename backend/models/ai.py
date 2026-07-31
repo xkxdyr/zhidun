@@ -10,7 +10,7 @@ class ModelConfig(Base):
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=gen_id)
     name: Mapped[str] = mapped_column(String(100))
-    provider: Mapped[str] = mapped_column(String(50))  # openai / qwen / glm / deepseek / hunyuan / custom
+    provider: Mapped[str] = mapped_column(String(50))  # openai / ollama / qwen / glm / deepseek / hunyuan / custom
     model_name: Mapped[str] = mapped_column(String(100))
     api_endpoint: Mapped[str] = mapped_column(String(500), default="")
     api_key: Mapped[str] = mapped_column(String(200), default="")

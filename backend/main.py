@@ -39,6 +39,8 @@ from routers.detect import router as detect_router
 from routers.shop import router as shop_router
 from routers.invite import router as invite_router
 from routers.campus import router as campus_router, admin_router as campus_admin_router
+from routers.vision import router as vision_router
+
 
 
 @asynccontextmanager
@@ -160,11 +162,18 @@ app.include_router(invite_router)
 app.include_router(campus_router)
 app.include_router(campus_admin_router)
 app.include_router(shop_router)
+app.include_router(vision_router)
+
 
 # 挂载文件上传目录作为静态资源
 UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
+
+# 挂载模型产出目录（训练图、ONNX 等）作为静态资源
+VISION_MODELS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vision_models")
+os.makedirs(VISION_MODELS_DIR, exist_ok=True)
+app.mount("/vision_models", StaticFiles(directory=VISION_MODELS_DIR), name="vision_models")
 
 
 @app.get("/")

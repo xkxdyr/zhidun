@@ -48,3 +48,26 @@ reactProject/dist/
 # Testing
 .pytest_cache/
 coverage/
+
+# ---- 项目特定排除（同步到 Gitee 时保持仓库干净）----
+.codebuddy/
+backend.zip
+_report_unpacked/
+_report_unpacked2/
+_template_unpacked/
+backend/uploads/
+backend/vision_models/
+*.docx
+*.pdf
+_gen_report.py
+$null
+
+# Training datasets & model outputs (large, regenerable)
+backend/train/dataset_*/
+backend/train/output/
+backend/train/output_face/
+backend/train/output_face_v2/
+backend/train/output_face_v3/
+backend/train/train_log.txt
+backend/train/train_err.txt
+backend/_test_img.jpg

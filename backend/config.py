@@ -62,3 +62,5 @@ LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 
 # ---- AI 模型 ----
 AI_REQUEST_TIMEOUT = float(os.getenv("AI_REQUEST_TIMEOUT", "30.0"))
+
+

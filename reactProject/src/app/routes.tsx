@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ComponentType, type LazyExoticComponent } from 'react';
-import { createBrowserRouter } from 'react-router';
+import { createBrowserRouter, Navigate } from 'react-router';
 import Root from './components/layout/Root';
 import { ErrorBoundary, PageLoading } from '../shared/components/ErrorBoundary';
 
@@ -17,6 +17,13 @@ const DataCenter = lazy(() => import('./components/pages/DataCenter'));
 const UserLogin = lazy(() => import('./components/pages/UserLogin'));
 const InviteLanding = lazy(() => import('./components/pages/InviteLanding'));
 const PrizeExchange = lazy(() => import('./components/pages/PrizeExchange'));
+
+/* ── 视觉竞赛模块 ── */
+const VisionLayout = lazy(() => import('./pages/vision/VisionLayout'));
+const VisionDemo = lazy(() => import('./pages/vision/VisionDemo'));
+const VisionHistory = lazy(() => import('./pages/vision/VisionHistory'));
+const VisionExpert = lazy(() => import('./pages/vision/VisionExpert'));
+const VisionReport = lazy(() => import('./pages/vision/VisionReport'));
 
 /** 统一包装 */
 function LazyPage({ Page }: { Page: LazyExoticComponent<ComponentType<unknown>> }) {
@@ -53,6 +60,17 @@ export const router = createBrowserRouter([
       { path: 'badges', Component: () => <LazyPage Page={BadgeWall} /> },
       { path: 'data', Component: () => <LazyPage Page={DataCenter} /> },
       { path: 'exchange', Component: () => <LazyPage Page={PrizeExchange} /> },
+    ],
+  },
+  {
+    path: '/vision',
+    Component: () => <LazyPage Page={VisionLayout} />,
+    children: [
+      { index: true, element: <Navigate to="demo" replace /> },
+      { path: 'demo',    Component: () => <LazyPage Page={VisionDemo} /> },
+      { path: 'history', Component: () => <LazyPage Page={VisionHistory} /> },
+      { path: 'expert',  Component: () => <LazyPage Page={VisionExpert} /> },
+      { path: 'report',  Component: () => <LazyPage Page={VisionReport} /> },
     ],
   },
 ]);

@@ -54,6 +54,11 @@ const providerDefaults: Record<string, { endpoint: string; modelExamples: string
     modelExamples: 'hunyuan-lite, hunyuan-pro, hunyuan-turbo',
     desc: '腾讯混元，兼容 OpenAI 格式',
   },
+  ollama: {
+    endpoint: 'http://localhost:11434/v1/chat/completions',
+    modelExamples: 'qwen2.5:7b, deepseek-r1:8b, llama3.2:3b',
+    desc: 'Ollama 本地模型，无需 API Key，Endpoint 以 /v1/chat/completions 结尾',
+  },
 };
 
 // Mock model configs
@@ -139,7 +144,8 @@ export default function ModelConfigPage() {
   };
 
   const handleTestConnection = async () => {
-    if (!formApiEndpoint.trim() || !formApiKey.trim()) return;
+    if (!formApiEndpoint.trim()) return;
+    if (!formApiKey.trim() && formProvider !== 'ollama') return;
     setTestingConnection(true);
     setTestResult(null);
     try {
@@ -147,6 +153,7 @@ export default function ModelConfigPage() {
         api_endpoint: formApiEndpoint.trim(),
         api_key: formApiKey.trim(),
         model_name: formModelName.trim(),
+        provider: formProvider,
         supports_vision: formSupportsVision,
         supports_audio: formSupportsAudio,
       });
@@ -365,7 +372,7 @@ export default function ModelConfigPage() {
 
   const providerLabel = (p: string) => {
     const map: Record<string, string> = {
-      openai: 'OpenAI', anthropic: 'Anthropic', qwen: '通义千问', glm: '智谱GLM',
+      openai: 'OpenAI', anthropic: 'Anthropic', ollama: 'Ollama', qwen: '通义千问', glm: '智谱GLM',
       deepseek: 'DeepSeek', hunyuan: '腾讯混元', custom: '自定义',
     };
     return map[p] || p;
@@ -524,6 +531,7 @@ export default function ModelConfigPage() {
               }} label="提供商">
                 <MenuItem value="openai">OpenAI</MenuItem>
                 <MenuItem value="anthropic">Anthropic</MenuItem>
+                <MenuItem value="ollama">Ollama（本地）</MenuItem>
                 <MenuItem value="qwen">通义千问</MenuItem>
                 <MenuItem value="glm">智谱GLM</MenuItem>
                 <MenuItem value="deepseek">DeepSeek</MenuItem>
@@ -625,7 +633,7 @@ export default function ModelConfigPage() {
                 size="small"
                 startIcon={testingConnection ? <RefreshCw size={14} className="animate-spin" /> : <Zap size={14} />}
                 onClick={handleTestConnection}
-                disabled={testingConnection || !formApiEndpoint.trim() || !formApiKey.trim()}
+                disabled={testingConnection || !formApiEndpoint.trim() || (!formApiKey.trim() && formProvider !== 'ollama')}
               >
                 {testingConnection ? '测试中...' : '测试连接'}
               </Button>
